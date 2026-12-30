@@ -1,5 +1,9 @@
 # graphql-parser
 
+<!-- blood-libs:install:start -->
+> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/graphql-parser@v0.1.0 --name graphql_parser` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
+<!-- blood-libs:install:end -->
+
 A complete, pure-Blood (`v0.0.26`) lexer, recursive-descent parser, typed AST, static
 query validator, O(V + E) depth/complexity analyzer, canonical pretty-printer, and compact
 minifier for the **GraphQL October 2021 Specification** (Executable Queries + Schema
@@ -160,6 +164,27 @@ let doc: graphql_parser.Document = graphql_parser.parse_document_with(input, opt
 - **64-bit signed integers:** `Value.Int` stores `i64` (wider than GraphQL's 32-bit `Int`
   scalar, matching `graphql-rust/graphql-parser`); literals outside `i64::MIN..=i64::MAX`
   return `ParseErrorKind.InvalidInt`.
+
+<!-- blood-libs:benchmarks:start -->
+## Benchmarks (Blood `v0.0.26` / pkg `v0.1.0` vs Rust `1.101`)
+
+Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `graphql-rust/graphql-parser` 0.4.1 using identical fixtures, identical FNV-1a 64-bit output checksums (`1987409161428466316`), ABBA interleaving, and `5×` liveness gates. Full harness and all 22 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
+
+**Workload:** Parse 120 GraphQL Executable Query documents (`query`/`mutation`/`subscription`/shorthand, fragments, directives, variables), minify and re-parse each query, plus parse and walk 36 Schema SDL documents (114 KiB total).
+
+| Metric | Blood `v0.0.26` (`0 unsafe`) | Rust `1.101` (`lto=fat`) | Comparison |
+|---|---:|---:|---|
+| **Native x86_64 speed** (median, 15 ABBA) | 0.814 ms/call | 2.470 ms/call | **Blood 3.03× faster** |
+| **Native Peak RSS** (`/usr/bin/time -v`) | 2124 KiB | 2428 KiB | -13% |
+| **Native ELF binary** (stripped release) | 293.8 KiB | 606.2 KiB | -52% |
+| **Release build time** (cold) | 2.1s | 9.1s | 4.3× faster Blood build |
+| **WASM32 speed** (Node V8, 0 host imports) | 1.352 ms/call | 3.427 ms/call | **Blood 2.54× faster** |
+| **WASM32 `speed` size** (raw / `gzip -9 -n`) | 185.2 KiB / **65.8 KiB** | 284.0 KiB / 102.6 KiB | -36% gzip |
+| **WASM32 `size + wasm-opt -Oz`** (raw / gz) | 122.6 KiB / **55.1 KiB** | 215.2 KiB / 87.7 KiB | -37% gzip |
+| **Native LLVM test suite** (`--engine native`) | `ok listed=0 picked=37 executed=37 passed=37 failed=0 skipped=0 refused=0` (1.24s) | — | 0 failed, 0 refused |
+
+> **Honest note:** Hand-written byte-sliced lexer and recursive-descent parser make Blood **3.03× faster natively** and **2.54× faster in WASM32** than `combine`-based Rust `graphql-parser`, with 52% smaller ELF, 37% smaller `Oz` gzipped WASM (`55.1 KiB`), 13% lower RSS, and full October 2021 Spec + DoS-proof static validator included.
+<!-- blood-libs:benchmarks:end -->
 
 ## License
 
