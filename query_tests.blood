@@ -1,0 +1,232 @@
+/// Executable query parser, formatter, minifier, and upstream round-trip tests.
+namespace graphql_parser
+
+priv fn check_query_roundtrip(src: str, style: FormatStyle) fails { ParseError } {
+    let doc: Document = parse_query(src)?
+    let formatted: str = format_document_with(doc, style)
+    assert formatted == src
+    let reparsed: Document = parse_query(formatted)?
+    assert reparsed.eq_ast(doc)
+
+    let minified: str = minify_document(doc)
+    let from_min: Document = parse_query(minified)?
+    assert from_min.eq_ast(doc)
+
+    let src_min: str = minify_source(src)?
+    let from_src_min: Document = parse_query(src_min)?
+    assert from_src_min.eq_ast(doc)
+}
+
+priv fn check_query_canonical(src: str, expected: str, style: FormatStyle) fails { ParseError } {
+    let doc: Document = parse_query(src)?
+    let formatted: str = format_document_with(doc, style)
+    assert formatted == expected
+    let reparsed: Document = parse_query(formatted)?
+    assert reparsed.eq_ast(doc)
+
+    let minified: str = minify_document(doc)
+    let from_min: Document = parse_query(minified)?
+    assert from_min.eq_ast(doc)
+}
+
+test "query roundtrips: minimal, named, vars, defaults, aliases, directives" {
+    let def_style: FormatStyle = FormatStyle.default()
+    let ml_style: FormatStyle = FormatStyle { indent: 2u64, multiline_arguments: true, sort_object_fields: false }
+
+    check_query_roundtrip("{\n  a\n}\n", def_style)?
+    check_query_roundtrip("query {\n  node\n}\n", def_style)?
+    check_query_roundtrip("mutation {\n  notify\n}\n", def_style)?
+    check_query_roundtrip("query Foo {\n  field\n}\n", def_style)?
+    check_query_roundtrip("query Foo($$arg: SomeType) {\n  field\n}\n", def_style)?
+    check_query_roundtrip("query($$first: Int, $$second: Int) {\n  field1(first: $$first)\n  field2(second: $$second)\n}\n", def_style)?
+    check_query_roundtrip("mutation($$first: Int, $$second: Int) {\n  field1(first: $$first)\n  field2(second: $$second)\n}\n", def_style)?
+    check_query_roundtrip("query Foo($$site: Site = MOBILE) {\n  field\n}\n", def_style)?
+    check_query_roundtrip("query Foo($$site: String = \"string\") {\n  field\n}\n", def_style)?
+    check_query_roundtrip("query Foo($$site: Float = 0.5) {\n  field\n}\n", def_style)?
+    check_query_roundtrip("query Foo($$site: [Int] = [123, 456]) {\n  field\n}\n", def_style)?
+    check_query_roundtrip("query Foo($$site: Site = {url: null}) {\n  field\n}\n", def_style)?
+    check_query_roundtrip("query {\n  an_alias: node\n}\n", def_style)?
+    check_query_roundtrip("query {\n  node(id: 1)\n}\n", def_style)?
+    check_query_roundtrip("query {\n  node(\n    id: 1\n  )\n  node(\n    id: 1,\n    one: 3\n  )\n}\n", ml_style)?
+    check_query_roundtrip("query @directive {\n  node\n}\n", def_style)?
+    check_query_roundtrip("mutation @directive {\n  node\n}\n", def_style)?
+    check_query_roundtrip("subscription @directive {\n  node\n}\n", def_style)?
+    check_query_roundtrip("query {\n  node(id: \"hello\")\n}\n", def_style)?
+    check_query_roundtrip("query {\n  node(id: \"\"\"\n    Hello,\n      world!\n  \"\"\")\n}\n", def_style)?
+    check_query_roundtrip("query {\n  node(id: 1, list: [123, 456])\n}\n", def_style)?
+    check_query_roundtrip("query {\n  node(id: 1, obj: {key1: 123, key2: 456})\n}\n", def_style)?
+    check_query_roundtrip("query {\n  node(\n    id: 1,\n    obj: {\n      key1: 123,\n      key2: 456\n    }\n  )\n}\n", ml_style)?
+    check_query_roundtrip("query {\n  node(\n    id: [\n      5,\n      6,\n      7\n    ]\n  )\n}\n", ml_style)?
+    check_query_roundtrip("query {\n  node {\n    id\n  }\n}\n", def_style)?
+    check_query_roundtrip("query {\n  node {\n    id\n    ... on User {\n      name\n    }\n  }\n}\n", def_style)?
+    check_query_roundtrip("query {\n  node {\n    id\n    ... on User @defer {\n      name\n    }\n  }\n}\n", def_style)?
+    check_query_roundtrip("query {\n  node {\n    id\n    ...something\n  }\n}\n", def_style)?
+    check_query_roundtrip("fragment frag on Friend {\n  node\n}\n", def_style)?
+    check_query_roundtrip("query {\n  node @dir(a: 1, b: \"2\", c: true, d: false, e: null)\n}\n", def_style)?
+    check_query_roundtrip("query {\n  node @dir(\n    a: 1,\n    b: \"2\",\n    c: true,\n    d: false,\n    e: null\n  )\n}\n", ml_style)?
+}
+
+test "query roundtrip: nameless vars with comments and commas" {
+    let src: str = ",,,,,,,,,,,,,,,,,\nquery ,,,,,,, ($$houseId: String!, $$streetNumber: Int!) ,,,,,,,,,,,, { # comment\n,,,,,,,,,,,,,,,,,, # commas should be fine\n  house(id: $$houseId) {\n    id\n    name\n    lat\n    lng\n  }\n  street(number: $$streetNumber) { # this is a comment\n    id\n  }\n  houseStreet(id: $$houseId, number: $$streetNumber) {\n    id\n  }\n}\n"
+    let expected: str = "query($$houseId: String!, $$streetNumber: Int!) {\n  house(id: $$houseId) {\n    id\n    name\n    lat\n    lng\n  }\n  street(number: $$streetNumber) {\n    id\n  }\n  houseStreet(id: $$houseId, number: $$streetNumber) {\n    id\n  }\n}\n"
+    check_query_canonical(src, expected, FormatStyle.default())?
+}
+
+test "query roundtrip: official GraphQL kitchen-sink" {
+    let src: str = "# Copyright (c) 2015-present, Facebook, Inc.\n#\n# This source code is licensed under the MIT license found in the\n# LICENSE file in the root directory of this source tree.\n\nquery queryName($$foo: ComplexType, $$site: Site = MOBILE) {\n  whoever123is: node(id: [123, 456]) {\n    id ,\n    ... on User @defer {\n      field2 {\n        id ,\n        alias: field1(first:10, after:$$foo,) @include(if: $$foo) {\n          id,\n          ...frag\n        }\n      }\n    }\n    ... @skip(unless: $$foo) {\n      id\n    }\n    ... {\n      id\n    }\n  }\n}\n\nmutation likeStory {\n  like(story: 123) @defer {\n    story {\n      id\n    }\n  }\n}\n\nsubscription StoryLikeSubscription($$input: StoryLikeSubscribeInput) {\n  storyLikeSubscribe(input: $$input) {\n    story {\n      likers {\n        count\n      }\n      likeSentence {\n        text\n      }\n    }\n  }\n}\n\nfragment frag on Friend {\n  foo(size: $$size, bar: $$b, obj: {key: \"value\", block: \"\"\"\n\n      block string uses \\\"\"\"\n\n  \"\"\"})\n}\n\n{\n  unnamed(truthy: true, falsey: false, nullish: null),\n  query\n}\n"
+
+    let expected_sorted: str = "query queryName($$foo: ComplexType, $$site: Site = MOBILE) {\n  whoever123is: node(id: [123, 456]) {\n    id\n    ... on User @defer {\n      field2 {\n        id\n        alias: field1(first: 10, after: $$foo) @include(if: $$foo) {\n          id\n          ...frag\n        }\n      }\n    }\n    ... @skip(unless: $$foo) {\n      id\n    }\n    ... {\n      id\n    }\n  }\n}\n\nmutation likeStory {\n  like(story: 123) @defer {\n    story {\n      id\n    }\n  }\n}\n\nsubscription StoryLikeSubscription($$input: StoryLikeSubscribeInput) {\n  storyLikeSubscribe(input: $$input) {\n    story {\n      likers {\n        count\n      }\n      likeSentence {\n        text\n      }\n    }\n  }\n}\n\nfragment frag on Friend {\n  foo(size: $$size, bar: $$b, obj: {block: \"block string uses \\\"\\\"\\\"\", key: \"value\"})\n}\n\n{\n  unnamed(truthy: true, falsey: false, nullish: null)\n  query\n}\n"
+
+    // With default order-preserving style: exact AST round-trip
+    let doc: Document = parse_query(src)?
+    let fmt_default: str = format_document(doc)
+    assert parse_query(fmt_default)?.eq_ast(doc)
+    assert parse_query(minify_document(doc))?.eq_ast(doc)
+
+    // With sort_object_fields: matches upstream kitchen-sink_canonical.graphql byte-for-byte!
+    let sorted_style: FormatStyle = FormatStyle { indent: 2u64, multiline_arguments: false, sort_object_fields: true }
+    assert format_document_with(doc, sorted_style) == expected_sorted
+}
+
+test "query AST spans, builtin values, October 2021 variable directives and nameless subscription" {
+    let doc: Document = parse_query("{ a }")?
+    assert doc.definitions.len() == 1u64
+    match doc.definitions[0u64] {
+        .Operation(op) => {
+            assert op.shorthand
+            assert op.span == Span.new(1u64, 1u64, 0u64, 5u64)
+            assert op.selection_set.items.len() == 1u64
+            match op.selection_set.items[0u64] {
+                .Field(f) => {
+                    assert f.name == "a"
+                    assert f.alias is .None
+                    assert f.span == Span.new(1u64, 3u64, 2u64, 3u64)
+                }
+                _ => assert false,
+            }
+        }
+        _ => assert false,
+    }
+
+    let vals_doc: Document = parse_query("{ a(t: true, f: false, n: null, e: ACTIVE, i: -42, fl: 1.5, s: \"hi\", l: [], o: {}) }")?
+    assert parse_query(format_document(vals_doc))?.eq_ast(vals_doc)
+    assert parse_query(minify_document(vals_doc))?.eq_ast(vals_doc)
+
+    // GraphQL October 2021: variable definition directives & nameless subscription variables
+    let sub_src: str = "subscription($$id: ID! = \"1\" @sensitive(mask: true)) {\n  events(id: $$id)\n}\n"
+    check_query_roundtrip(sub_src, FormatStyle.default())?
+}
+
+test "query consume_executable_definition splits embedded GraphQL cleanly" {
+    let (def1, rem1): (Definition, str) = consume_executable_definition("query { a } query { b }")?
+    assert def1 is .Operation(_)
+    assert rem1 == "query { b }"
+
+    let (def2, rem2): (Definition, str) = consume_executable_definition("query { a }")?
+    assert def2 is .Operation(_)
+    assert rem2 == ""
+
+    let (def3, rem3): (Definition, str) = consume_executable_definition("query { a } where a > 1 => 10.0")?
+    assert def3 is .Operation(_)
+    assert rem3 == "where a > 1 => 10.0"
+
+    // Even non-GraphQL trailing punctuation (`;`) must not fail!
+    let (def4, rem4): (Definition, str) = consume_executable_definition("query { a } ; next()")?
+    assert def4 is .Operation(_)
+    assert rem4 == "; next()"
+
+    let err_res: Result<(Definition, str), ParseError> = try consume_executable_definition("where a > 1 => 10.0")
+    assert err_res.is_err()
+}
+
+test "query minifier matches upstream behavior and rejects invalid tokens" {
+    let src: str = "\nquery SomeQuery($$foo: String!, $$bar: String) {\n  someField(foo: $$foo, bar: $$bar) {\n    a\n    b {\n      ... on B {\n        c\n        d\n      }\n    }\n  }\n}\n"
+    let expected: str = "query SomeQuery($$foo:String!$$bar:String){someField(foo:$$foo bar:$$bar){a b{...on B{c d}}}}"
+    assert minify_query(src)? == expected
+    let doc: Document = parse_query(src)?
+    assert minify_document(doc) == expected
+
+    let bad: Result<str, ParseError> = try minify_query("query foo { bar; }")
+    match bad {
+        .Err(e) => assert e.kind is .UnexpectedChar,
+        .Ok(_) => assert false,
+    }
+}
+
+test "query parser errors and anti-DoS depth limit" {
+    // Upstream query_errors: bad_args and invalid_curly_brace
+    let r1: Result<Document, ParseError> = try parse_query("query MyQuery {\n  field1([something])\n}\n")
+    match r1 {
+        .Err(e) => {
+            assert e.kind is .UnexpectedToken
+            assert e.span.line == 2u64
+            assert e.span.col == 10u64
+        }
+        .Ok(_) => assert false,
+    }
+
+    let r2: Result<Document, ParseError> = try parse_query("querry MyQuery {\n  field1\n}\n")
+    match r2 {
+        .Err(e) => {
+            assert e.kind is .UnexpectedToken
+            assert e.span.line == 1u64
+            assert e.span.col == 1u64
+        }
+        .Ok(_) => assert false,
+    }
+
+    // Overflowing i64 literal fails cleanly without trapping
+    let r_big: Result<Document, ParseError> = try parse_query("{ a(x: 10000000000000000000000000000) }")
+    match r_big {
+        .Err(e) => assert e.kind is .InvalidInt,
+        .Ok(_) => assert false,
+    }
+
+    // Overflowing f64 literal fails cleanly
+    let r_big_f: Result<Document, ParseError> = try parse_query("{ a(x: 1e999) }")
+    match r_big_f {
+        .Err(e) => assert e.kind is .InvalidFloat,
+        .Ok(_) => assert false,
+    }
+
+    // Spec rejections: empty docs, empty sets/args/vars, variable in default, fragment named `on`, `Int!!`, SDL in parse_query
+    assert (try parse_query("")).is_err()
+    assert (try parse_query("# comment only")).is_err()
+    assert (try parse_query("{}")).is_err()
+    assert (try parse_query("query { a() }")).is_err()
+    assert (try parse_query("query() { a }")).is_err()
+    assert (try parse_query("query Q($$x: Int = $$y) { a }")).is_err()
+    assert (try parse_query("query Q($$x: [Int] = [$$y]) { a }")).is_err()
+    assert (try parse_query("query Q($$x: Int!!) { a }")).is_err()
+    assert (try parse_query("fragment on on User { id }")).is_err()
+    assert (try parse_query("{ ... on { id } }")).is_err()
+    assert (try parse_query("type User { id: ID! }")).is_err()
+
+    // Anti-DoS recursion depth limit (MAX_DEPTH = 128)
+    let deep: std.text.Builder = std.text.Builder.with_capacity(600u64)
+    for _ in 0u64..140u64 {
+        deep.push_str("{ a ")
+    }
+    for _ in 0u64..140u64 {
+        deep.push_byte('}')
+    }
+    let deep_res: Result<Document, ParseError> = try parse_query(deep.finish())
+    match deep_res {
+        .Err(e) => assert e.kind is .DepthLimitExceeded,
+        .Ok(_) => assert false,
+    }
+
+    // Custom depth limit enforced on nested list values too
+    let nested_list: std.text.Builder = std.text.Builder.with_capacity(120u64)
+    nested_list.push_str("{ a(x: ")
+    for _ in 0u64..20u64 { nested_list.push_byte('[') }
+    nested_list.push_byte('1')
+    for _ in 0u64..20u64 { nested_list.push_byte(']') }
+    nested_list.push_str(") }")
+    let custom_opts: ParseOptions = ParseOptions { max_depth: 10u64, max_tokens: 0u64 }
+    let list_res: Result<Document, ParseError> = try parse_query_with(nested_list.finish(), custom_opts)
+    match list_res {
+        .Err(e) => assert e.kind is .DepthLimitExceeded,
+        .Ok(_) => assert false,
+    }
+}

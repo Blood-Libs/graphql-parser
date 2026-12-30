@@ -1,0 +1,11 @@
+/// `graphql_parser`: pure-Blood GraphQL (October 2021 Spec) lexer, parser,
+/// typed AST, static query validator, depth/complexity analyzer, pretty formatter,
+/// and minifier for Executable Queries and Schema Definition Language (SDL).
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// compatible with native targets, the Blood BIR VM, and freestanding `wasm32-unknown-unknown`.
+Package {
+    name: "graphql_parser"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

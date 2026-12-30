@@ -1,0 +1,154 @@
+/// Schema SDL parser, extensions, unified documents, and upstream round-trip tests.
+namespace graphql_parser
+
+priv fn check_schema_roundtrip(src: str) fails { ParseError } {
+    let doc: Document = parse_schema(src)?
+    let formatted: str = format_document(doc)
+    assert formatted == src
+    let reparsed: Document = parse_schema(formatted)?
+    assert reparsed.eq_ast(doc)
+
+    let minified: str = minify_document(doc)
+    let from_min: Document = parse_schema(minified)?
+    assert from_min.eq_ast(doc)
+
+    let src_min: str = minify_source(src)?
+    let from_src_min: Document = parse_schema(src_min)?
+    assert from_src_min.eq_ast(doc)
+}
+
+priv fn check_schema_canonical(src: str, expected: str) fails { ParseError } {
+    let doc: Document = parse_schema(src)?
+    let formatted: str = format_document(doc)
+    assert formatted == expected
+    let reparsed: Document = parse_schema(formatted)?
+    assert reparsed.eq_ast(doc)
+
+    let minified: str = minify_document(doc)
+    let from_min: Document = parse_schema(minified)?
+    assert from_min.eq_ast(doc)
+}
+
+test "schema roundtrips: all upstream SDL fixtures" {
+    check_schema_roundtrip("schema {\n  query: Query\n}\n")?
+    check_schema_roundtrip("\"This is the best scalar type\"\nscalar BestType @perfectness(value: 100500)\n")?
+    check_schema_roundtrip("extend scalar CustomScalar @onScalar\n")?
+    check_schema_roundtrip("type UndefinedType\n")?
+    check_schema_roundtrip("type Type1 implements IOne\n\ntype Type1 implements IOne & ITwo\n")?
+    check_schema_canonical(
+        "type Type1 implements & IOne & ITwo\ntype Type2 implements & IOne\n",
+        "type Type1 implements IOne & ITwo\n\ntype Type2 implements IOne\n",
+    )?
+    check_schema_roundtrip("interface IOne implements ITwo\n\ninterface IThree implements IFour & IFive\n")?
+    check_schema_roundtrip("type Foo {\n  bar: Type\n}\n")?
+    check_schema_roundtrip("extend type Foo {\n  seven(argument: [String]): Type\n}\n\nextend type Bar implements IOne & ITwo {\n  five(argument: [String!]!): Type\n}\n")?
+    check_schema_roundtrip("interface Bar {\n  one: Type\n}\n")?
+    check_schema_roundtrip("extend interface Bar {\n  two(argument: InputType!): Type\n}\n\nextend interface Foo implements IOne & ITwo {\n  three(argument: [InputType!]!): Type\n}\n")?
+    check_schema_roundtrip("union Feed = Story | Article | Advert\n")?
+    check_schema_roundtrip("union UndefinedUnion\n")?
+    check_schema_roundtrip("extend union Feed = Photo | Video\n")?
+    check_schema_roundtrip("enum Site {\n  DESKTOP\n  MOBILE\n}\n")?
+    check_schema_roundtrip("extend enum Site {\n  VR\n}\n")?
+    check_schema_roundtrip("input InputType {\n  key: String!\n  answer: Int = 42\n}\n")?
+    // Float 1.23e4 formats as `12300.0` so AST round-trip preserves Value.Float (fixing upstream Int/Float drift)
+    check_schema_canonical(
+        "extend input InputType {\n  other: Float = 1.23e4\n}\n",
+        "extend input InputType {\n  other: Float = 12300.0\n}\n",
+    )?
+    check_schema_roundtrip("directive @skip(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT\n")?
+    check_schema_roundtrip("directive @configurable on VARIABLE_DEFINITION\n")?
+    check_schema_roundtrip("directive @filter(expression: String!) repeatable on FIELD\n")?
+}
+
+test "schema roundtrip: directive descriptions" {
+    let src: str = "\"\"\"\nDirects the executor to include this field or\nfragment only when the `if` argument is true.\n\"\"\"\ndirective @include(\n  \"\"\"\n  Included when true.\n  \"\"\"\n  if: Boolean!\n) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT\n\n\"\"\"\nDirects the executor to skip this field or\nfragment when the `if` argument is true.\n\"\"\"\ndirective @skip(\n  \"\"\"\n  Skipped when true.\n  \"\"\"\n  if: Boolean!\n) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT\n"
+    let expected: str = "\"\"\"\n  Directs the executor to include this field or\n  fragment only when the `if` argument is true.\n\"\"\"\ndirective @include(\"Included when true.\" if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT\n\n\"\"\"\n  Directs the executor to skip this field or\n  fragment when the `if` argument is true.\n\"\"\"\ndirective @skip(\"Skipped when true.\" if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT\n"
+    check_schema_canonical(src, expected)?
+}
+
+test "schema roundtrip: official GraphQL schema kitchen-sink" {
+    let src: str = "# Copyright (c) 2015-present, Facebook, Inc.\n#\n# This source code is licensed under the MIT license found in the\n# LICENSE file in the root directory of this source tree.\n\nschema {\n  query: QueryType\n  mutation: MutationType\n}\n\n\"\"\"\nThis is a description\nof the `Foo` type.\n\"\"\"\ntype Foo implements Bar & Baz {\n  one: Type\n  two(argument: InputType!): Type\n  three(argument: InputType, other: String): Int\n  four(argument: String = \"string\"): String\n  five(argument: [String] = [\"string\", \"string\"]): String\n  six(argument: InputType = {key: \"value\"}): Type\n  seven(argument: Int = null): Type\n}\n\ntype AnnotatedObject @onObject(arg: \"value\") {\n  annotatedField(arg: Type = \"default\" @onArg): Type @onField\n}\n\ntype UndefinedType\n\nextend type Foo {\n  seven(argument: [String]): Type\n}\n\nextend type Foo @onType\n\ninterface Bar {\n  one: Type\n  four(argument: String = \"string\"): String\n}\n\ninterface AnnotatedInterface @onInterface {\n  annotatedField(arg: Type @onArg): Type @onField\n}\n\ninterface UndefinedInterface\n\nextend interface Bar {\n  two(argument: InputType!): Type\n}\n\nextend interface Bar @onInterface\n\nunion Feed = Story | Article | Advert\n\nunion AnnotatedUnion @onUnion = A | B\n\nunion AnnotatedUnionTwo @onUnion = | A | B\n\nunion UndefinedUnion\n\nextend union Feed = Photo | Video\n\nextend union Feed @onUnion\n\nscalar CustomScalar\n\nscalar AnnotatedScalar @onScalar\n\nextend scalar CustomScalar @onScalar\n\nenum Site {\n  DESKTOP\n  MOBILE\n}\n\nenum AnnotatedEnum @onEnum {\n  ANNOTATED_VALUE @onEnumValue\n  OTHER_VALUE\n}\n\nenum UndefinedEnum\n\nextend enum Site {\n  VR\n}\n\nextend enum Site @onEnum\n\ninput InputType {\n  key: String!\n  answer: Int = 42\n}\n\ninput AnnotatedInput @onInputObject {\n  annotatedField: Type @onField\n}\n\ninput UndefinedInput\n\nextend input InputType {\n  other: Float = 1.23e4\n}\n\nextend input InputType @onInputObject\n\ndirective @skip(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT\n\ndirective @include(if: Boolean!)\n  on FIELD\n   | FRAGMENT_SPREAD\n   | INLINE_FRAGMENT\n\ndirective @include2(if: Boolean!) on\n  | FIELD\n  | FRAGMENT_SPREAD\n  | INLINE_FRAGMENT\n"
+
+    let expected: str = "schema {\n  query: QueryType\n  mutation: MutationType\n}\n\n\"\"\"\n  This is a description\n  of the `Foo` type.\n\"\"\"\ntype Foo implements Bar & Baz {\n  one: Type\n  two(argument: InputType!): Type\n  three(argument: InputType, other: String): Int\n  four(argument: String = \"string\"): String\n  five(argument: [String] = [\"string\", \"string\"]): String\n  six(argument: InputType = {key: \"value\"}): Type\n  seven(argument: Int = null): Type\n}\n\ntype AnnotatedObject @onObject(arg: \"value\") {\n  annotatedField(arg: Type = \"default\" @onArg): Type @onField\n}\n\ntype UndefinedType\n\nextend type Foo {\n  seven(argument: [String]): Type\n}\n\nextend type Foo @onType\n\ninterface Bar {\n  one: Type\n  four(argument: String = \"string\"): String\n}\n\ninterface AnnotatedInterface @onInterface {\n  annotatedField(arg: Type @onArg): Type @onField\n}\n\ninterface UndefinedInterface\n\nextend interface Bar {\n  two(argument: InputType!): Type\n}\n\nextend interface Bar @onInterface\n\nunion Feed = Story | Article | Advert\n\nunion AnnotatedUnion @onUnion = A | B\n\nunion AnnotatedUnionTwo @onUnion = A | B\n\nunion UndefinedUnion\n\nextend union Feed = Photo | Video\n\nextend union Feed @onUnion\n\nscalar CustomScalar\n\nscalar AnnotatedScalar @onScalar\n\nextend scalar CustomScalar @onScalar\n\nenum Site {\n  DESKTOP\n  MOBILE\n}\n\nenum AnnotatedEnum @onEnum {\n  ANNOTATED_VALUE @onEnumValue\n  OTHER_VALUE\n}\n\nenum UndefinedEnum\n\nextend enum Site {\n  VR\n}\n\nextend enum Site @onEnum\n\ninput InputType {\n  key: String!\n  answer: Int = 42\n}\n\ninput AnnotatedInput @onInputObject {\n  annotatedField: Type @onField\n}\n\ninput UndefinedInput\n\nextend input InputType {\n  other: Float = 12300.0\n}\n\nextend input InputType @onInputObject\n\ndirective @skip(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT\n\ndirective @include(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT\n\ndirective @include2(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT\n"
+
+    check_schema_canonical(src, expected)?
+}
+
+test "schema October 2021 features: described schema, extend schema, extend interface implements, all 19 directive locations" {
+    let src: str = "\"Root GraphQL API schema\"\nschema @link(url: \"https://specs.apollo.dev/federation/v2.0\") {\n  query: Query\n  mutation: Mutation\n  subscription: Subscription\n}\n\nextend schema @extra\n\nextend schema {\n  subscription: LiveEvents\n}\n\nextend schema @v2 {\n  mutation: ExtraMutation\n}\n\nextend interface Node implements Identifiable\n\ndirective @everywhere repeatable on QUERY | MUTATION | SUBSCRIPTION | FIELD | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION | SCHEMA | SCALAR | OBJECT | FIELD_DEFINITION | ARGUMENT_DEFINITION | INTERFACE | UNION | ENUM | ENUM_VALUE | INPUT_OBJECT | INPUT_FIELD_DEFINITION\n"
+    check_schema_roundtrip(src)?
+
+    // Check DirectiveLocation classification (8 executable including VARIABLE_DEFINITION, 11 type system)
+    assert DirectiveLocation.VariableDefinition.is_executable()
+    assert !DirectiveLocation.VariableDefinition.is_type_system()
+    assert DirectiveLocation.Schema.is_type_system()
+    assert DirectiveLocation.InputFieldDefinition.is_type_system()
+}
+
+test "unified parse_document mixes SDL, extensions, operations, and fragments" {
+    let mixed: str = "type User {\n  id: ID!\n  name: String!\n}\n\nextend schema @auth\n\nquery GetUser($$id: ID!) {\n  user(id: $$id) {\n    ...UserFields\n  }\n}\n\nfragment UserFields on User {\n  id\n  name\n}\n"
+    let doc: Document = parse_document(mixed)?
+    assert doc.definitions.len() == 4u64
+    let formatted: str = format_document(doc)
+    assert formatted == mixed
+    assert parse_document(formatted)?.eq_ast(doc)
+    let minified: str = minify_document(doc)
+    assert parse_document(minified)?.eq_ast(doc)
+
+    // Strict modes reject the opposite document kind
+    let q_err: Result<Document, ParseError> = try parse_query(mixed)
+    assert q_err.is_err()
+    let s_err: Result<Document, ParseError> = try parse_schema(mixed)
+    assert s_err.is_err()
+}
+
+test "schema parser rejects invalid extensions, duplicate root ops, bad enum values, and non-const directives" {
+    // Empty extensions must fail
+    assert (try parse_schema("extend schema")).is_err()
+    assert (try parse_schema("extend scalar Date")).is_err()
+    assert (try parse_schema("extend type User")).is_err()
+    assert (try parse_schema("extend interface Node")).is_err()
+    assert (try parse_schema("extend union Search")).is_err()
+    assert (try parse_schema("extend enum Role")).is_err()
+    assert (try parse_schema("extend input Filter")).is_err()
+
+    // Duplicate root operations or empty schema block
+    match (try parse_schema("schema { query: A query: B }")) {
+        .Err(e) => assert e.kind is .DuplicateOperationType,
+        .Ok(_) => assert false,
+    }
+    assert (try parse_schema("schema {}")).is_err()
+    assert (try parse_schema("schema { unknown: Foo }")).is_err()
+
+    // Empty braces on type / input / enum
+    assert (try parse_schema("type Foo {}")).is_err()
+    assert (try parse_schema("enum E {}")).is_err()
+    assert (try parse_schema("input In {}")).is_err()
+
+    // Enum values cannot be true/false/null
+    assert (try parse_schema("enum Bad { true }")).is_err()
+    assert (try parse_schema("enum Bad { false }")).is_err()
+    assert (try parse_schema("enum Bad { null }")).is_err()
+
+    // Invalid directive location
+    match (try parse_schema("directive @x on NOT_A_LOCATION")) {
+        .Err(e) => assert e.kind is .InvalidDirectiveLocation,
+        .Ok(_) => assert false,
+    }
+
+    // Variables forbidden in SDL directives and input defaults
+    match (try parse_schema("type Foo @dir(x: $$var) { a: Int }")) {
+        .Err(e) => assert e.kind is .VariableInConstValue,
+        .Ok(_) => assert false,
+    }
+    match (try parse_schema("input In { a: Int = $$var }")) {
+        .Err(e) => assert e.kind is .VariableInConstValue,
+        .Ok(_) => assert false,
+    }
+
+    // Executable operation rejected by parse_schema
+    match (try parse_schema("query { a }")) {
+        .Err(e) => assert e.kind is .DisallowedDefinition,
+        .Ok(_) => assert false,
+    }
+}

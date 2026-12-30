@@ -1,0 +1,97 @@
+/// Source positions, byte spans, and parse error diagnostics for GraphQL documents.
+namespace graphql_parser
+
+/// Default maximum nesting depth enforced by the parser against DoS inputs.
+pub const MAX_DEPTH: u64 = 128u64
+
+/// Source location span in UTF-8 byte offsets plus 1-based line and column of `start`.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub line: u64,
+    pub col: u64,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// Zero/synthetic span used when comparing ASTs structurally without source positions.
+@inline
+pub fn Span.zero() -> Span {
+    Span { line: 0u64, col: 0u64, start: 0u64, end: 0u64 }
+}
+
+/// Construct a span from explicit 1-based `(line, col)` and byte range `[start, end)`.
+@inline
+pub fn Span.new(line: u64, col: u64, start: u64, end: u64) -> Span {
+    Span { line, col, start, end }
+}
+
+/// Merge two spans into one covering from `a.start` (keeping `a`'s line/col) through `b.end`.
+@inline
+pub fn Span.merge(a: Span, b: Span) -> Span {
+    let end: u64 = if b.end >= a.end { b.end } else { a.end }
+    Span { line: a.line, col: a.col, start: a.start, end }
+}
+
+/// Byte length of the span (`0` if `end <= start`).
+@inline
+pub fn Span.len(s: Span) -> u64 {
+    if s.end > s.start { s.end - s.start } else { 0u64 }
+}
+
+/// Format span position as `"line:col"`.
+pub fn Span.pos_str(s: Span) -> str {
+    "${s.line}:${s.col}"
+}
+
+/// Classification of lexical and syntactic errors produced by the GraphQL lexer and parser.
+@derive(Copy, Eq, Show)
+pub enum ParseErrorKind {
+    UnexpectedEof,
+    UnexpectedChar,
+    UnexpectedToken,
+    UnterminatedString,
+    UnterminatedBlockString,
+    InvalidEscape,
+    InvalidUnicodeEscape,
+    InvalidInt,
+    InvalidFloat,
+    InvalidDirectiveLocation,
+    DuplicateOperationType,
+    EmptyExtension,
+    VariableInConstValue,
+    DepthLimitExceeded,
+    TokenLimitExceeded,
+    DisallowedDefinition,
+}
+
+/// Structured error returned by lexing, parsing, and source minification.
+@derive(Eq, Show)
+pub struct ParseError {
+    pub kind: ParseErrorKind,
+    pub span: Span,
+    pub message: str,
+}
+
+/// Construct a `ParseError`.
+pub fn ParseError.new(kind: ParseErrorKind, span: Span, message: str) -> ParseError {
+    ParseError { kind, span, message: message.clone() }
+}
+
+/// Human-readable error formatting (`"parse error at line:col: message"`).
+pub fn ParseError.format(e: ParseError) -> str {
+    "parse error at ${e.span.line}:${e.span.col}: ${e.message}"
+}
+
+/// Parser safety limits for untrusted inputs.
+@derive(Copy, Eq, Show)
+pub struct ParseOptions {
+    pub max_depth: u64 = MAX_DEPTH,
+    /// Maximum number of tokens allowed (`0` disables the token limit).
+    pub max_tokens: u64 = 0u64,
+}
+
+/// Default parser options (`max_depth = 128`, unlimited tokens).
+@inline
+pub fn ParseOptions.default() -> ParseOptions {
+    ParseOptions { max_depth: MAX_DEPTH, max_tokens: 0u64 }
+}

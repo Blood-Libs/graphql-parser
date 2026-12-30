@@ -1,0 +1,1291 @@
+/// Recursive-descent GraphQL October 2021 Specification parser for
+/// Executable Queries (`parse_query`), Schema SDL (`parse_schema`),
+/// and Unified Documents (`parse_document`), with configurable anti-DoS depth/token limits.
+namespace graphql_parser
+
+@derive(Copy, Eq)
+priv enum ParseMode {
+    QueryOnly,
+    SchemaOnly,
+    Unified,
+}
+
+priv struct Parser {
+    lex: Lexer,
+    cur: Token,
+    has_cur: bool,
+    depth: u64,
+    max_depth: u64,
+}
+
+priv fn Parser.new(source: str, options: ParseOptions) -> Parser {
+    let eof: Token = Token { kind: .Eof, span: Span.zero() }
+    Parser {
+        lex: Lexer.with_max_tokens(source, options.max_tokens),
+        cur: eof,
+        has_cur: false,
+        depth: 0u64,
+        max_depth: options.max_depth,
+    }
+}
+
+@inline
+priv fn is_finite_f64(x: f64) -> bool {
+    ((x.to_bits() >> 52u64) & 0x7FFu64) != 0x7FFu64
+}
+
+priv fn Parser.cur_tok(mut p: Parser) -> Token fails { ParseError } {
+    if !p.has_cur {
+        p.cur = p.lex.next_token()?
+        p.has_cur = true
+    }
+    p.cur
+}
+
+priv fn Parser.advance(mut p: Parser) -> Token fails { ParseError } {
+    let tok: Token = p.cur_tok()?
+    p.has_cur = false
+    tok
+}
+
+@inline
+priv fn Parser.tok_text(p: Parser, tok: Token) -> view str {
+    p.lex.source[tok.span.start..tok.span.end]
+}
+
+@inline
+priv fn Parser.tok_str(p: Parser, tok: Token) -> str {
+    p.lex.source[tok.span.start..tok.span.end].clone()
+}
+
+priv fn Parser.at_keyword(mut p: Parser, kw: str) -> bool fails { ParseError } {
+    let tok: Token = p.cur_tok()?
+    tok.kind is .Name && p.tok_text(tok) == kw
+}
+
+priv fn Parser.expect_kind(mut p: Parser, want: TokenKind) -> Token fails { ParseError } {
+    let tok: Token = p.cur_tok()?
+    if tok.kind == want {
+        return p.advance()?
+    }
+    if tok.kind is .Eof {
+        fail ParseError.new(.UnexpectedEof, tok.span, "unexpected EOF, expected ${want.describe()}")
+    }
+    fail ParseError.new(
+        .UnexpectedToken,
+        tok.span,
+        "unexpected '${p.tok_text(tok)}', expected ${want.describe()}",
+    )
+}
+
+priv fn Parser.expect_keyword(mut p: Parser, kw: str) -> Token fails { ParseError } {
+    let tok: Token = p.cur_tok()?
+    if tok.kind is .Name && p.tok_text(tok) == kw {
+        return p.advance()?
+    }
+    if tok.kind is .Eof {
+        fail ParseError.new(.UnexpectedEof, tok.span, "unexpected EOF, expected '${kw}'")
+    }
+    fail ParseError.new(
+        .UnexpectedToken,
+        tok.span,
+        "unexpected '${p.tok_text(tok)}', expected '${kw}'",
+    )
+}
+
+priv fn Parser.expect_name(mut p: Parser) -> (Token, str) fails { ParseError } {
+    let tok: Token = p.expect_kind(.Name)?
+    let name: str = p.tok_str(tok)
+    (tok, move name)
+}
+
+priv fn Parser.expect_fragment_name(mut p: Parser) -> (Token, str) fails { ParseError } {
+    let (tok, name): (Token, str) = p.expect_name()?
+    if name == "on" {
+        fail ParseError.new(.UnexpectedToken, tok.span, "'on' is not a valid fragment name")
+    }
+    (tok, move name)
+}
+
+priv fn Parser.enter_depth(mut p: Parser, span: Span) fails { ParseError } {
+    p.depth += 1u64
+    if p.depth > p.max_depth {
+        fail ParseError.new(.DepthLimitExceeded, span, "maximum nesting depth (${p.max_depth}) exceeded")
+    }
+}
+
+@inline
+priv fn Parser.leave_depth(mut p: Parser) {
+    if p.depth > 0u64 {
+        p.depth -= 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Strings, Types, Values, Arguments, Directives
+// ---------------------------------------------------------------------------
+
+priv fn Parser.parse_string_token(mut p: Parser) -> (Token, str) fails { ParseError } {
+    let tok: Token = p.cur_tok()?
+    if tok.kind is .StringValue {
+        let _ = p.advance()?
+        let raw: str = p.tok_str(tok)
+        let decoded: str = decode_string_literal(raw, tok.span)?
+        return (tok, move decoded)
+    }
+    if tok.kind is .BlockString {
+        let _ = p.advance()?
+        let raw: str = p.tok_str(tok)
+        let decoded: str = decode_block_string_literal(raw)
+        return (tok, move decoded)
+    }
+    if tok.kind is .Eof {
+        fail ParseError.new(.UnexpectedEof, tok.span, "unexpected EOF, expected StringValue")
+    }
+    fail ParseError.new(.UnexpectedToken, tok.span, "unexpected '${p.tok_text(tok)}', expected StringValue")
+}
+
+priv fn Parser.parse_optional_description(mut p: Parser) -> Option<(Token, str)> fails { ParseError } {
+    let tok: Token = p.cur_tok()?
+    if tok.kind is .StringValue | .BlockString {
+        let pair: (Token, str) = p.parse_string_token()?
+        return .Some(move pair)
+    }
+    .None
+}
+
+priv fn Parser.parse_type_ref(mut p: Parser) -> (TypeRef, Span) fails { ParseError } {
+    let tok: Token = p.cur_tok()?
+    let base: TypeRef = match tok.kind {
+        .LBracket => {
+            let open: Token = p.advance()?
+            p.enter_depth(open.span)?
+            let (inner, _): (TypeRef, Span) = p.parse_type_ref()?
+            let close: Token = p.expect_kind(.RBracket)?
+            p.leave_depth()
+            let list_ty: TypeRef = .List(Box.new(move inner))
+            let sp: Span = Span.merge(open.span, close.span)
+            let next: Token = p.cur_tok()?
+            if next.kind is .Bang {
+                let bang: Token = p.advance()?
+                return (.NonNull(Box.new(move list_ty)), Span.merge(sp, bang.span))
+            }
+            return (move list_ty, sp)
+        }
+        .Name => {
+            let _ = p.advance()?
+            .Named(p.tok_str(tok))
+        }
+        .Eof => fail ParseError.new(.UnexpectedEof, tok.span, "unexpected EOF, expected type"),
+        _ => fail ParseError.new(.UnexpectedToken, tok.span, "unexpected '${p.tok_text(tok)}', expected type"),
+    }
+    let next: Token = p.cur_tok()?
+    if next.kind is .Bang {
+        let bang: Token = p.advance()?
+        return (.NonNull(Box.new(move base)), Span.merge(tok.span, bang.span))
+    }
+    (move base, tok.span)
+}
+
+priv fn Parser.parse_value(mut p: Parser, const_only: bool) -> (Value, Span) fails { ParseError } {
+    let tok: Token = p.cur_tok()?
+    match tok.kind {
+        .Dollar => {
+            if const_only {
+                fail ParseError.new(.VariableInConstValue, tok.span, "variables are not allowed in constant values")
+            }
+            let dollar: Token = p.advance()?
+            let (name_tok, name): (Token, str) = p.expect_name()?
+            (.Variable(move name), Span.merge(dollar.span, name_tok.span))
+        }
+        .IntValue => {
+            let _ = p.advance()?
+            let raw: view str = p.tok_text(tok)
+            let parsed: i64 = try {
+                std.num.parse_i64_bytes(raw)?
+            } catch {
+                std.Malformed { .. } => fail ParseError.new(.InvalidInt, tok.span, "invalid integer literal '${raw}'"),
+                std.Overflow {} => fail ParseError.new(.InvalidInt, tok.span, "integer literal '${raw}' overflows i64"),
+            }
+            (.Int(parsed), tok.span)
+        }
+        .FloatValue => {
+            let _ = p.advance()?
+            let raw: view str = p.tok_text(tok)
+            let parsed: f64 = try {
+                std.num.parse_f64_bytes(raw)?
+            } catch {
+                std.Malformed { .. } => fail ParseError.new(.InvalidFloat, tok.span, "invalid float literal '${raw}'"),
+            }
+            if !is_finite_f64(parsed) {
+                fail ParseError.new(.InvalidFloat, tok.span, "float literal '${raw}' overflows IEEE 754 f64")
+            }
+            (.Float(parsed), tok.span)
+        }
+        .StringValue | .BlockString => {
+            let (st, s): (Token, str) = p.parse_string_token()?
+            (.String(move s), st.span)
+        }
+        .Name => {
+            let _ = p.advance()?
+            let text: view str = p.tok_text(tok)
+            if text == "true" {
+                (.Boolean(true), tok.span)
+            } else if text == "false" {
+                (.Boolean(false), tok.span)
+            } else if text == "null" {
+                (.Null, tok.span)
+            } else {
+                (.Enum(p.tok_str(tok)), tok.span)
+            }
+        }
+        .LBracket => {
+            let open: Token = p.advance()?
+            p.enter_depth(open.span)?
+            let items: Vec<Value> = Vec.new<Value>()
+            while !(p.cur_tok()?.kind is .RBracket) {
+                if p.cur_tok()?.kind is .Eof {
+                    fail ParseError.new(.UnexpectedEof, p.cur_tok()?.span, "unexpected EOF inside list value")
+                }
+                let (v, _): (Value, Span) = p.parse_value(const_only)?
+                items.push(move v)
+            }
+            let close: Token = p.expect_kind(.RBracket)?
+            p.leave_depth()
+            (.List(move items), Span.merge(open.span, close.span))
+        }
+        .LBrace => {
+            let open: Token = p.advance()?
+            p.enter_depth(open.span)?
+            let fields: Vec<ObjectField> = Vec.new<ObjectField>()
+            while !(p.cur_tok()?.kind is .RBrace) {
+                if p.cur_tok()?.kind is .Eof {
+                    fail ParseError.new(.UnexpectedEof, p.cur_tok()?.span, "unexpected EOF inside object value")
+                }
+                let (name_tok, name): (Token, str) = p.expect_name()?
+                let _ = p.expect_kind(.Colon)?
+                let (val, val_sp): (Value, Span) = p.parse_value(const_only)?
+                fields.push(ObjectField {
+                    span: Span.merge(name_tok.span, val_sp),
+                    name: move name,
+                    value: move val,
+                })
+            }
+            let close: Token = p.expect_kind(.RBrace)?
+            p.leave_depth()
+            (.Object(move fields), Span.merge(open.span, close.span))
+        }
+        .Eof => fail ParseError.new(.UnexpectedEof, tok.span, "unexpected EOF, expected value"),
+        _ => fail ParseError.new(.UnexpectedToken, tok.span, "unexpected '${p.tok_text(tok)}', expected value"),
+    }
+}
+
+priv fn Parser.parse_arguments(mut p: Parser, const_only: bool) -> (Vec<Argument>, Option<Span>) fails { ParseError } {
+    if !(p.cur_tok()?.kind is .LParen) {
+        return (Vec.new<Argument>(), .None)
+    }
+    let open: Token = p.advance()?
+    p.enter_depth(open.span)?
+    let args: Vec<Argument> = Vec.with_capacity<Argument>(4u64)
+    if p.cur_tok()?.kind is .RParen {
+        fail ParseError.new(.UnexpectedToken, p.cur_tok()?.span, "empty argument list '()' is not allowed")
+    }
+    while !(p.cur_tok()?.kind is .RParen) {
+        if p.cur_tok()?.kind is .Eof {
+            fail ParseError.new(.UnexpectedEof, p.cur_tok()?.span, "unexpected EOF inside arguments")
+        }
+        let (name_tok, name): (Token, str) = p.expect_name()?
+        let _ = p.expect_kind(.Colon)?
+        let (val, val_sp): (Value, Span) = p.parse_value(const_only)?
+        args.push(Argument {
+            span: Span.merge(name_tok.span, val_sp),
+            name: move name,
+            value: move val,
+        })
+    }
+    let close: Token = p.expect_kind(.RParen)?
+    p.leave_depth()
+    (move args, .Some(Span.merge(open.span, close.span)))
+}
+
+priv fn Parser.parse_directives(mut p: Parser, const_only: bool) -> Vec<Directive> fails { ParseError } {
+    let dirs: Vec<Directive> = Vec.new<Directive>()
+    while p.cur_tok()?.kind is .At {
+        let at_tok: Token = p.advance()?
+        let (name_tok, name): (Token, str) = p.expect_name()?
+        let (args, args_sp): (Vec<Argument>, Option<Span>) = p.parse_arguments(const_only)?
+        let end_sp: Span = match args_sp {
+            .Some(sp) => sp,
+            .None => name_tok.span,
+        }
+        dirs.push(Directive {
+            span: Span.merge(at_tok.span, end_sp),
+            name: move name,
+            arguments: move args,
+        })
+    }
+    dirs
+}
+
+// ---------------------------------------------------------------------------
+// Executable Queries (Operations, Selections, Fragments)
+// ---------------------------------------------------------------------------
+
+priv fn Parser.parse_field(mut p: Parser) -> Field fails { ParseError } {
+    let (first_tok, first_name): (Token, str) = p.expect_name()?
+    let alias: Option<str> = .None
+    let name: str = move first_name
+    let end_sp: Span = first_tok.span
+    if p.cur_tok()?.kind is .Colon {
+        let _ = p.advance()?
+        let (real_tok, real_name): (Token, str) = p.expect_name()?
+        alias = .Some(move name)
+        name = move real_name
+        end_sp = real_tok.span
+    }
+    let (arguments, args_sp): (Vec<Argument>, Option<Span>) = p.parse_arguments(false)?
+    if args_sp is .Some(sp) {
+        end_sp = sp
+    }
+    let directives: Vec<Directive> = p.parse_directives(false)?
+    if !directives.is_empty() {
+        end_sp = directives[directives.len() - 1u64].span
+    }
+    let selection_set: Option<SelectionSet> = if p.cur_tok()?.kind is .LBrace {
+        let ss: SelectionSet = p.parse_selection_set()?
+        end_sp = ss.span
+        .Some(move ss)
+    } else {
+        .None
+    }
+    Field {
+        span: Span.merge(first_tok.span, end_sp),
+        alias: move alias,
+        name: move name,
+        arguments: move arguments,
+        directives: move directives,
+        selection_set: move selection_set,
+    }
+}
+
+priv fn Parser.parse_selection(mut p: Parser) -> Selection fails { ParseError } {
+    let tok: Token = p.cur_tok()?
+    if tok.kind is .Spread {
+        let spread_tok: Token = p.advance()?
+        let next: Token = p.cur_tok()?
+        if next.kind is .Name {
+            let next_text: view str = p.tok_text(next)
+            if next_text == "on" {
+                let _ = p.advance()?
+                let (_, ty_name): (Token, str) = p.expect_name()?
+                let directives: Vec<Directive> = p.parse_directives(false)?
+                let ss: SelectionSet = p.parse_selection_set()?
+                let sp: Span = Span.merge(spread_tok.span, ss.span)
+                return .InlineFragment(InlineFragment {
+                    span: sp,
+                    type_condition: .Some(move ty_name),
+                    directives: move directives,
+                    selection_set: move ss,
+                })
+            }
+            let (fname_tok, fname): (Token, str) = p.expect_fragment_name()?
+            let directives: Vec<Directive> = p.parse_directives(false)?
+            let end_sp: Span = if !directives.is_empty() {
+                directives[directives.len() - 1u64].span
+            } else {
+                fname_tok.span
+            }
+            return .FragmentSpread(FragmentSpread {
+                span: Span.merge(spread_tok.span, end_sp),
+                fragment_name: move fname,
+                directives: move directives,
+            })
+        }
+        // Inline fragment without type condition: `... @dir { ... }` or `... { ... }`
+        let directives: Vec<Directive> = p.parse_directives(false)?
+        let ss: SelectionSet = p.parse_selection_set()?
+        let sp: Span = Span.merge(spread_tok.span, ss.span)
+        return .InlineFragment(InlineFragment {
+            span: sp,
+            type_condition: .None,
+            directives: move directives,
+            selection_set: move ss,
+        })
+    }
+    if tok.kind is .Name {
+        return .Field(p.parse_field()?)
+    }
+    if tok.kind is .Eof {
+        fail ParseError.new(.UnexpectedEof, tok.span, "unexpected EOF, expected selection")
+    }
+    fail ParseError.new(.UnexpectedToken, tok.span, "unexpected '${p.tok_text(tok)}', expected field or '...'")
+}
+
+priv fn Parser.parse_selection_set(mut p: Parser) -> SelectionSet fails { ParseError } {
+    let open: Token = p.expect_kind(.LBrace)?
+    p.enter_depth(open.span)?
+    if p.cur_tok()?.kind is .RBrace {
+        fail ParseError.new(.UnexpectedToken, p.cur_tok()?.span, "empty selection set '{}' is not allowed")
+    }
+    let items: Vec<Selection> = Vec.with_capacity<Selection>(4u64)
+    while !(p.cur_tok()?.kind is .RBrace) {
+        if p.cur_tok()?.kind is .Eof {
+            fail ParseError.new(.UnexpectedEof, p.cur_tok()?.span, "unexpected EOF inside selection set")
+        }
+        items.push(p.parse_selection()?)
+    }
+    let close: Token = p.expect_kind(.RBrace)?
+    p.leave_depth()
+    SelectionSet { span: Span.merge(open.span, close.span), items: move items }
+}
+
+priv fn Parser.parse_variable_definitions(mut p: Parser) -> Vec<VariableDefinition> fails { ParseError } {
+    if !(p.cur_tok()?.kind is .LParen) {
+        return Vec.new<VariableDefinition>()
+    }
+    let open: Token = p.advance()?
+    p.enter_depth(open.span)?
+    if p.cur_tok()?.kind is .RParen {
+        fail ParseError.new(.UnexpectedToken, p.cur_tok()?.span, "empty variable definitions '()' is not allowed")
+    }
+    let vars: Vec<VariableDefinition> = Vec.with_capacity<VariableDefinition>(4u64)
+    while !(p.cur_tok()?.kind is .RParen) {
+        if p.cur_tok()?.kind is .Eof {
+            fail ParseError.new(.UnexpectedEof, p.cur_tok()?.span, "unexpected EOF inside variable definitions")
+        }
+        let dollar: Token = p.expect_kind(.Dollar)?
+        let (_, name): (Token, str) = p.expect_name()?
+        let _ = p.expect_kind(.Colon)?
+        let (var_type, ty_sp): (TypeRef, Span) = p.parse_type_ref()?
+        let end_sp: Span = ty_sp
+        let default_value: Option<Value> = if p.cur_tok()?.kind is .Equals {
+            let _ = p.advance()?
+            let (dv, dv_sp): (Value, Span) = p.parse_value(true)?
+            end_sp = dv_sp
+            .Some(move dv)
+        } else {
+            .None
+        }
+        // GraphQL October 2021 Spec allows Const Directives on VariableDefinition.
+        let directives: Vec<Directive> = p.parse_directives(true)?
+        if !directives.is_empty() {
+            end_sp = directives[directives.len() - 1u64].span
+        }
+        vars.push(VariableDefinition {
+            span: Span.merge(dollar.span, end_sp),
+            name: move name,
+            var_type: move var_type,
+            default_value: move default_value,
+            directives: move directives,
+        })
+    }
+    let _ = p.expect_kind(.RParen)?
+    p.leave_depth()
+    vars
+}
+
+priv fn Parser.parse_operation(mut p: Parser) -> OperationDefinition fails { ParseError } {
+    let tok: Token = p.cur_tok()?
+    if tok.kind is .LBrace {
+        let ss: SelectionSet = p.parse_selection_set()?
+        let sp: Span = ss.span
+        return OperationDefinition {
+            span: sp,
+            kind: .Query,
+            shorthand: true,
+            name: .None,
+            variable_definitions: Vec.new<VariableDefinition>(),
+            directives: Vec.new<Directive>(),
+            selection_set: move ss,
+        }
+    }
+    let kw_tok: Token = p.expect_kind(.Name)?
+    let kw: view str = p.tok_text(kw_tok)
+    let kind: OperationKind = if kw == "query" {
+        .Query
+    } else if kw == "mutation" {
+        .Mutation
+    } else if kw == "subscription" {
+        .Subscription
+    } else {
+        fail ParseError.new(.UnexpectedToken, kw_tok.span, "unexpected '${kw}', expected operation type")
+    }
+
+    let name: Option<str> = if p.cur_tok()?.kind is .Name {
+        let (_, op_name): (Token, str) = p.expect_name()?
+        .Some(move op_name)
+    } else {
+        .None
+    }
+    let variable_definitions: Vec<VariableDefinition> = p.parse_variable_definitions()?
+    let directives: Vec<Directive> = p.parse_directives(false)?
+    let selection_set: SelectionSet = p.parse_selection_set()?
+    let sp: Span = Span.merge(kw_tok.span, selection_set.span)
+    OperationDefinition {
+        span: sp,
+        kind,
+        shorthand: false,
+        name: move name,
+        variable_definitions: move variable_definitions,
+        directives: move directives,
+        selection_set: move selection_set,
+    }
+}
+
+priv fn Parser.parse_fragment_definition(mut p: Parser) -> FragmentDefinition fails { ParseError } {
+    let kw: Token = p.expect_keyword("fragment")?
+    let (_, name): (Token, str) = p.expect_fragment_name()?
+    let _ = p.expect_keyword("on")?
+    let (_, type_condition): (Token, str) = p.expect_name()?
+    let directives: Vec<Directive> = p.parse_directives(false)?
+    let selection_set: SelectionSet = p.parse_selection_set()?
+    let sp: Span = Span.merge(kw.span, selection_set.span)
+    FragmentDefinition {
+        span: sp,
+        name: move name,
+        type_condition: move type_condition,
+        directives: move directives,
+        selection_set: move selection_set,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Schema Definition Language (SDL) & Type System Extensions
+// ---------------------------------------------------------------------------
+
+priv fn Parser.parse_root_operations_block(mut p: Parser) -> (Option<str>, Option<str>, Option<str>, Span) fails { ParseError } {
+    let open: Token = p.expect_kind(.LBrace)?
+    if p.cur_tok()?.kind is .RBrace {
+        fail ParseError.new(.UnexpectedToken, p.cur_tok()?.span, "empty schema root operations block '{}' is not allowed")
+    }
+    let query: Option<str> = .None
+    let mutation: Option<str> = .None
+    let subscription: Option<str> = .None
+    while !(p.cur_tok()?.kind is .RBrace) {
+        if p.cur_tok()?.kind is .Eof {
+            fail ParseError.new(.UnexpectedEof, p.cur_tok()?.span, "unexpected EOF inside schema operations block")
+        }
+        let (op_tok, op_name): (Token, str) = p.expect_name()?
+        let _ = p.expect_kind(.Colon)?
+        let (_, ty_name): (Token, str) = p.expect_name()?
+        if op_name == "query" {
+            if query is .Some(_) {
+                fail ParseError.new(.DuplicateOperationType, op_tok.span, "duplicate 'query' root operation in schema")
+            }
+            query = .Some(move ty_name)
+        } else if op_name == "mutation" {
+            if mutation is .Some(_) {
+                fail ParseError.new(.DuplicateOperationType, op_tok.span, "duplicate 'mutation' root operation in schema")
+            }
+            mutation = .Some(move ty_name)
+        } else if op_name == "subscription" {
+            if subscription is .Some(_) {
+                fail ParseError.new(.DuplicateOperationType, op_tok.span, "duplicate 'subscription' root operation in schema")
+            }
+            subscription = .Some(move ty_name)
+        } else {
+            fail ParseError.new(.UnexpectedToken, op_tok.span, "unexpected '${op_name}', expected 'query', 'mutation', or 'subscription'")
+        }
+    }
+    let close: Token = p.expect_kind(.RBrace)?
+    (move query, move mutation, move subscription, Span.merge(open.span, close.span))
+}
+
+priv fn Parser.parse_schema_definition(mut p: Parser, move description: Option<str>, desc_span: Option<Span>) -> SchemaDefinition fails { ParseError } {
+    let kw: Token = p.expect_keyword("schema")?
+    let start_sp: Span = desc_span ?? kw.span
+    let directives: Vec<Directive> = p.parse_directives(true)?
+    let (query, mutation, subscription, block_sp): (Option<str>, Option<str>, Option<str>, Span) = p.parse_root_operations_block()?
+    SchemaDefinition {
+        span: Span.merge(start_sp, block_sp),
+        description: move description,
+        directives: move directives,
+        query: move query,
+        mutation: move mutation,
+        subscription: move subscription,
+    }
+}
+
+priv fn Parser.parse_schema_extension(mut p: Parser, extend_span: Span) -> SchemaExtension fails { ParseError } {
+    let kw: Token = p.expect_keyword("schema")?
+    let directives: Vec<Directive> = p.parse_directives(true)?
+    let query: Option<str> = .None
+    let mutation: Option<str> = .None
+    let subscription: Option<str> = .None
+    let end_sp: Span = if !directives.is_empty() {
+        directives[directives.len() - 1u64].span
+    } else {
+        kw.span
+    }
+    let has_block: bool = false
+    if p.cur_tok()?.kind is .LBrace {
+        has_block = true
+        let (q, m, s, bsp): (Option<str>, Option<str>, Option<str>, Span) = p.parse_root_operations_block()?
+        query = move q
+        mutation = move m
+        subscription = move s
+        end_sp = bsp
+    }
+    if !has_block && directives.is_empty() {
+        fail ParseError.new(.EmptyExtension, Span.merge(extend_span, end_sp), "schema extension must declare at least one directive or root operation")
+    }
+    SchemaExtension {
+        span: Span.merge(extend_span, end_sp),
+        directives: move directives,
+        query: move query,
+        mutation: move mutation,
+        subscription: move subscription,
+    }
+}
+
+priv fn Parser.parse_implements_interfaces(mut p: Parser) -> (Vec<str>, Option<Span>) fails { ParseError } {
+    if !p.at_keyword("implements")? {
+        return (Vec.new<str>(), .None)
+    }
+    let kw: Token = p.advance()?
+    // Optional leading `&` per GraphQL October 2021 Spec.
+    if p.cur_tok()?.kind is .Amp {
+        let _ = p.advance()?
+    }
+    let ifaces: Vec<str> = Vec.with_capacity<str>(2u64)
+    let (first_tok, first_name): (Token, str) = p.expect_name()?
+    let end_sp: Span = first_tok.span
+    ifaces.push(move first_name)
+    while p.cur_tok()?.kind is .Amp {
+        let _ = p.advance()?
+        let (next_tok, next_name): (Token, str) = p.expect_name()?
+        end_sp = next_tok.span
+        ifaces.push(move next_name)
+    }
+    (move ifaces, .Some(Span.merge(kw.span, end_sp)))
+}
+
+priv fn Parser.parse_input_value_definition(mut p: Parser) -> InputValueDefinition fails { ParseError } {
+    let desc_pair: Option<(Token, str)> = p.parse_optional_description()?
+    let (description, desc_sp): (Option<str>, Option<Span>) = match desc_pair {
+        .Some(pair) => (.Some(move pair.1), .Some(pair.0.span)),
+        .None => (.None, .None),
+    }
+    let (name_tok, name): (Token, str) = p.expect_name()?
+    let start_sp: Span = desc_sp ?? name_tok.span
+    let _ = p.expect_kind(.Colon)?
+    let (value_type, ty_sp): (TypeRef, Span) = p.parse_type_ref()?
+    let end_sp: Span = ty_sp
+    let default_value: Option<Value> = if p.cur_tok()?.kind is .Equals {
+        let _ = p.advance()?
+        let (dv, dv_sp): (Value, Span) = p.parse_value(true)?
+        end_sp = dv_sp
+        .Some(move dv)
+    } else {
+        .None
+    }
+    let directives: Vec<Directive> = p.parse_directives(true)?
+    if !directives.is_empty() {
+        end_sp = directives[directives.len() - 1u64].span
+    }
+    InputValueDefinition {
+        span: Span.merge(start_sp, end_sp),
+        description: move description,
+        name: move name,
+        value_type: move value_type,
+        default_value: move default_value,
+        directives: move directives,
+    }
+}
+
+priv fn Parser.parse_arguments_definition(mut p: Parser) -> (Vec<InputValueDefinition>, Option<Span>) fails { ParseError } {
+    if !(p.cur_tok()?.kind is .LParen) {
+        return (Vec.new<InputValueDefinition>(), .None)
+    }
+    let open: Token = p.advance()?
+    p.enter_depth(open.span)?
+    if p.cur_tok()?.kind is .RParen {
+        fail ParseError.new(.UnexpectedToken, p.cur_tok()?.span, "empty arguments definition '()' is not allowed")
+    }
+    let args: Vec<InputValueDefinition> = Vec.with_capacity<InputValueDefinition>(4u64)
+    while !(p.cur_tok()?.kind is .RParen) {
+        if p.cur_tok()?.kind is .Eof {
+            fail ParseError.new(.UnexpectedEof, p.cur_tok()?.span, "unexpected EOF inside arguments definition")
+        }
+        args.push(p.parse_input_value_definition()?)
+    }
+    let close: Token = p.expect_kind(.RParen)?
+    p.leave_depth()
+    (move args, .Some(Span.merge(open.span, close.span)))
+}
+
+priv fn Parser.parse_field_definition(mut p: Parser) -> FieldDefinition fails { ParseError } {
+    let desc_pair: Option<(Token, str)> = p.parse_optional_description()?
+    let (description, desc_sp): (Option<str>, Option<Span>) = match desc_pair {
+        .Some(pair) => (.Some(move pair.1), .Some(pair.0.span)),
+        .None => (.None, .None),
+    }
+    let (name_tok, name): (Token, str) = p.expect_name()?
+    let start_sp: Span = desc_sp ?? name_tok.span
+    let (arguments, _): (Vec<InputValueDefinition>, Option<Span>) = p.parse_arguments_definition()?
+    let _ = p.expect_kind(.Colon)?
+    let (field_type, ty_sp): (TypeRef, Span) = p.parse_type_ref()?
+    let end_sp: Span = ty_sp
+    let directives: Vec<Directive> = p.parse_directives(true)?
+    if !directives.is_empty() {
+        end_sp = directives[directives.len() - 1u64].span
+    }
+    FieldDefinition {
+        span: Span.merge(start_sp, end_sp),
+        description: move description,
+        name: move name,
+        arguments: move arguments,
+        field_type: move field_type,
+        directives: move directives,
+    }
+}
+
+priv fn Parser.parse_fields_definition(mut p: Parser) -> (Vec<FieldDefinition>, Option<Span>) fails { ParseError } {
+    if !(p.cur_tok()?.kind is .LBrace) {
+        return (Vec.new<FieldDefinition>(), .None)
+    }
+    let open: Token = p.advance()?
+    if p.cur_tok()?.kind is .RBrace {
+        fail ParseError.new(.UnexpectedToken, p.cur_tok()?.span, "empty fields definition '{}' is not allowed")
+    }
+    let fields: Vec<FieldDefinition> = Vec.with_capacity<FieldDefinition>(4u64)
+    while !(p.cur_tok()?.kind is .RBrace) {
+        if p.cur_tok()?.kind is .Eof {
+            fail ParseError.new(.UnexpectedEof, p.cur_tok()?.span, "unexpected EOF inside fields definition")
+        }
+        fields.push(p.parse_field_definition()?)
+    }
+    let close: Token = p.expect_kind(.RBrace)?
+    (move fields, .Some(Span.merge(open.span, close.span)))
+}
+
+priv fn Parser.parse_input_fields_definition(mut p: Parser) -> (Vec<InputValueDefinition>, Option<Span>) fails { ParseError } {
+    if !(p.cur_tok()?.kind is .LBrace) {
+        return (Vec.new<InputValueDefinition>(), .None)
+    }
+    let open: Token = p.advance()?
+    if p.cur_tok()?.kind is .RBrace {
+        fail ParseError.new(.UnexpectedToken, p.cur_tok()?.span, "empty input fields definition '{}' is not allowed")
+    }
+    let fields: Vec<InputValueDefinition> = Vec.with_capacity<InputValueDefinition>(4u64)
+    while !(p.cur_tok()?.kind is .RBrace) {
+        if p.cur_tok()?.kind is .Eof {
+            fail ParseError.new(.UnexpectedEof, p.cur_tok()?.span, "unexpected EOF inside input fields definition")
+        }
+        fields.push(p.parse_input_value_definition()?)
+    }
+    let close: Token = p.expect_kind(.RBrace)?
+    (move fields, .Some(Span.merge(open.span, close.span)))
+}
+
+priv fn Parser.parse_enum_values_definition(mut p: Parser) -> (Vec<EnumValueDefinition>, Option<Span>) fails { ParseError } {
+    if !(p.cur_tok()?.kind is .LBrace) {
+        return (Vec.new<EnumValueDefinition>(), .None)
+    }
+    let open: Token = p.advance()?
+    if p.cur_tok()?.kind is .RBrace {
+        fail ParseError.new(.UnexpectedToken, p.cur_tok()?.span, "empty enum values definition '{}' is not allowed")
+    }
+    let values: Vec<EnumValueDefinition> = Vec.with_capacity<EnumValueDefinition>(4u64)
+    while !(p.cur_tok()?.kind is .RBrace) {
+        if p.cur_tok()?.kind is .Eof {
+            fail ParseError.new(.UnexpectedEof, p.cur_tok()?.span, "unexpected EOF inside enum values definition")
+        }
+        let desc_pair: Option<(Token, str)> = p.parse_optional_description()?
+        let (description, desc_sp): (Option<str>, Option<Span>) = match desc_pair {
+            .Some(pair) => (.Some(move pair.1), .Some(pair.0.span)),
+            .None => (.None, .None),
+        }
+        let (name_tok, name): (Token, str) = p.expect_name()?
+        if name == "true" || name == "false" || name == "null" {
+            fail ParseError.new(.UnexpectedToken, name_tok.span, "'${name}' is not a valid enum value name")
+        }
+        let start_sp: Span = desc_sp ?? name_tok.span
+        let directives: Vec<Directive> = p.parse_directives(true)?
+        let end_sp: Span = if !directives.is_empty() {
+            directives[directives.len() - 1u64].span
+        } else {
+            name_tok.span
+        }
+        values.push(EnumValueDefinition {
+            span: Span.merge(start_sp, end_sp),
+            description: move description,
+            name: move name,
+            directives: move directives,
+        })
+    }
+    let close: Token = p.expect_kind(.RBrace)?
+    (move values, .Some(Span.merge(open.span, close.span)))
+}
+
+priv fn Parser.parse_union_members(mut p: Parser) -> (Vec<str>, Option<Span>) fails { ParseError } {
+    if !(p.cur_tok()?.kind is .Equals) {
+        return (Vec.new<str>(), .None)
+    }
+    let eq_tok: Token = p.advance()?
+    if p.cur_tok()?.kind is .Pipe {
+        let _ = p.advance()?
+    }
+    let members: Vec<str> = Vec.with_capacity<str>(4u64)
+    let (first_tok, first_name): (Token, str) = p.expect_name()?
+    let end_sp: Span = first_tok.span
+    members.push(move first_name)
+    while p.cur_tok()?.kind is .Pipe {
+        let _ = p.advance()?
+        let (next_tok, next_name): (Token, str) = p.expect_name()?
+        end_sp = next_tok.span
+        members.push(move next_name)
+    }
+    (move members, .Some(Span.merge(eq_tok.span, end_sp)))
+}
+
+priv fn Parser.parse_scalar_type(mut p: Parser, move description: Option<str>, desc_span: Option<Span>) -> ScalarType fails { ParseError } {
+    let kw: Token = p.expect_keyword("scalar")?
+    let start_sp: Span = desc_span ?? kw.span
+    let (name_tok, name): (Token, str) = p.expect_name()?
+    let directives: Vec<Directive> = p.parse_directives(true)?
+    let end_sp: Span = if !directives.is_empty() {
+        directives[directives.len() - 1u64].span
+    } else {
+        name_tok.span
+    }
+    ScalarType {
+        span: Span.merge(start_sp, end_sp),
+        description: move description,
+        name: move name,
+        directives: move directives,
+    }
+}
+
+priv fn Parser.parse_object_type(mut p: Parser, move description: Option<str>, desc_span: Option<Span>) -> ObjectType fails { ParseError } {
+    let kw: Token = p.expect_keyword("type")?
+    let start_sp: Span = desc_span ?? kw.span
+    let (name_tok, name): (Token, str) = p.expect_name()?
+    let end_sp: Span = name_tok.span
+    let (ifaces, iface_sp): (Vec<str>, Option<Span>) = p.parse_implements_interfaces()?
+    if iface_sp is .Some(sp) { end_sp = sp }
+    let directives: Vec<Directive> = p.parse_directives(true)?
+    if !directives.is_empty() { end_sp = directives[directives.len() - 1u64].span }
+    let (fields, fields_sp): (Vec<FieldDefinition>, Option<Span>) = p.parse_fields_definition()?
+    if fields_sp is .Some(sp) { end_sp = sp }
+    ObjectType {
+        span: Span.merge(start_sp, end_sp),
+        description: move description,
+        name: move name,
+        implements_interfaces: move ifaces,
+        directives: move directives,
+        fields: move fields,
+    }
+}
+
+priv fn Parser.parse_interface_type(mut p: Parser, move description: Option<str>, desc_span: Option<Span>) -> InterfaceType fails { ParseError } {
+    let kw: Token = p.expect_keyword("interface")?
+    let start_sp: Span = desc_span ?? kw.span
+    let (name_tok, name): (Token, str) = p.expect_name()?
+    let end_sp: Span = name_tok.span
+    let (ifaces, iface_sp): (Vec<str>, Option<Span>) = p.parse_implements_interfaces()?
+    if iface_sp is .Some(sp) { end_sp = sp }
+    let directives: Vec<Directive> = p.parse_directives(true)?
+    if !directives.is_empty() { end_sp = directives[directives.len() - 1u64].span }
+    let (fields, fields_sp): (Vec<FieldDefinition>, Option<Span>) = p.parse_fields_definition()?
+    if fields_sp is .Some(sp) { end_sp = sp }
+    InterfaceType {
+        span: Span.merge(start_sp, end_sp),
+        description: move description,
+        name: move name,
+        implements_interfaces: move ifaces,
+        directives: move directives,
+        fields: move fields,
+    }
+}
+
+priv fn Parser.parse_union_type(mut p: Parser, move description: Option<str>, desc_span: Option<Span>) -> UnionType fails { ParseError } {
+    let kw: Token = p.expect_keyword("union")?
+    let start_sp: Span = desc_span ?? kw.span
+    let (name_tok, name): (Token, str) = p.expect_name()?
+    let end_sp: Span = name_tok.span
+    let directives: Vec<Directive> = p.parse_directives(true)?
+    if !directives.is_empty() { end_sp = directives[directives.len() - 1u64].span }
+    let (types, types_sp): (Vec<str>, Option<Span>) = p.parse_union_members()?
+    if types_sp is .Some(sp) { end_sp = sp }
+    UnionType {
+        span: Span.merge(start_sp, end_sp),
+        description: move description,
+        name: move name,
+        directives: move directives,
+        types: move types,
+    }
+}
+
+priv fn Parser.parse_enum_type(mut p: Parser, move description: Option<str>, desc_span: Option<Span>) -> EnumType fails { ParseError } {
+    let kw: Token = p.expect_keyword("enum")?
+    let start_sp: Span = desc_span ?? kw.span
+    let (name_tok, name): (Token, str) = p.expect_name()?
+    let end_sp: Span = name_tok.span
+    let directives: Vec<Directive> = p.parse_directives(true)?
+    if !directives.is_empty() { end_sp = directives[directives.len() - 1u64].span }
+    let (values, vals_sp): (Vec<EnumValueDefinition>, Option<Span>) = p.parse_enum_values_definition()?
+    if vals_sp is .Some(sp) { end_sp = sp }
+    EnumType {
+        span: Span.merge(start_sp, end_sp),
+        description: move description,
+        name: move name,
+        directives: move directives,
+        values: move values,
+    }
+}
+
+priv fn Parser.parse_input_object_type(mut p: Parser, move description: Option<str>, desc_span: Option<Span>) -> InputObjectType fails { ParseError } {
+    let kw: Token = p.expect_keyword("input")?
+    let start_sp: Span = desc_span ?? kw.span
+    let (name_tok, name): (Token, str) = p.expect_name()?
+    let end_sp: Span = name_tok.span
+    let directives: Vec<Directive> = p.parse_directives(true)?
+    if !directives.is_empty() { end_sp = directives[directives.len() - 1u64].span }
+    let (fields, fields_sp): (Vec<InputValueDefinition>, Option<Span>) = p.parse_input_fields_definition()?
+    if fields_sp is .Some(sp) { end_sp = sp }
+    InputObjectType {
+        span: Span.merge(start_sp, end_sp),
+        description: move description,
+        name: move name,
+        directives: move directives,
+        fields: move fields,
+    }
+}
+
+priv fn Parser.parse_directive_definition(mut p: Parser, move description: Option<str>, desc_span: Option<Span>) -> DirectiveDefinition fails { ParseError } {
+    let kw: Token = p.expect_keyword("directive")?
+    let start_sp: Span = desc_span ?? kw.span
+    let _ = p.expect_kind(.At)?
+    let (_, name): (Token, str) = p.expect_name()?
+    let (arguments, _): (Vec<InputValueDefinition>, Option<Span>) = p.parse_arguments_definition()?
+    let repeatable: bool = if p.at_keyword("repeatable")? {
+        let _ = p.advance()?
+        true
+    } else {
+        false
+    }
+    let _ = p.expect_keyword("on")?
+    if p.cur_tok()?.kind is .Pipe {
+        let _ = p.advance()?
+    }
+    let locations: Vec<DirectiveLocation> = Vec.with_capacity<DirectiveLocation>(4u64)
+    let (first_tok, first_loc_name): (Token, str) = p.expect_name()?
+    let .Some(first_loc) = DirectiveLocation.parse(first_loc_name) else {
+        fail ParseError.new(.InvalidDirectiveLocation, first_tok.span, "invalid directive location '${first_loc_name}'")
+    }
+    locations.push(first_loc)
+    let end_sp: Span = first_tok.span
+    while p.cur_tok()?.kind is .Pipe {
+        let _ = p.advance()?
+        let (loc_tok, loc_name): (Token, str) = p.expect_name()?
+        let .Some(loc) = DirectiveLocation.parse(loc_name) else {
+            fail ParseError.new(.InvalidDirectiveLocation, loc_tok.span, "invalid directive location '${loc_name}'")
+        }
+        locations.push(loc)
+        end_sp = loc_tok.span
+    }
+    DirectiveDefinition {
+        span: Span.merge(start_sp, end_sp),
+        description: move description,
+        name: move name,
+        arguments: move arguments,
+        repeatable,
+        locations: move locations,
+    }
+}
+
+priv fn Parser.parse_extension(mut p: Parser) -> Definition fails { ParseError } {
+    let ext_tok: Token = p.expect_keyword("extend")?
+    let tok: Token = p.cur_tok()?
+    if !(tok.kind is .Name) {
+        if tok.kind is .Eof {
+            fail ParseError.new(.UnexpectedEof, tok.span, "unexpected EOF after 'extend'")
+        }
+        fail ParseError.new(.UnexpectedToken, tok.span, "unexpected '${p.tok_text(tok)}' after 'extend'")
+    }
+    let kw: view str = p.tok_text(tok)
+    if kw == "schema" {
+        return .SchemaExtension(p.parse_schema_extension(ext_tok.span)?)
+    }
+    if kw == "scalar" {
+        let _ = p.advance()?
+        let (name_tok, name): (Token, str) = p.expect_name()?
+        let directives: Vec<Directive> = p.parse_directives(true)?
+        if directives.is_empty() {
+            fail ParseError.new(.EmptyExtension, Span.merge(ext_tok.span, name_tok.span), "scalar type extension must contain at least one directive")
+        }
+        let end_sp: Span = directives[directives.len() - 1u64].span
+        return .TypeExtension(.Scalar(ScalarTypeExtension {
+            span: Span.merge(ext_tok.span, end_sp),
+            name: move name,
+            directives: move directives,
+        }))
+    }
+    if kw == "type" {
+        let _ = p.advance()?
+        let (name_tok, name): (Token, str) = p.expect_name()?
+        let end_sp: Span = name_tok.span
+        let (ifaces, iface_sp): (Vec<str>, Option<Span>) = p.parse_implements_interfaces()?
+        if iface_sp is .Some(sp) { end_sp = sp }
+        let directives: Vec<Directive> = p.parse_directives(true)?
+        if !directives.is_empty() { end_sp = directives[directives.len() - 1u64].span }
+        let (fields, fields_sp): (Vec<FieldDefinition>, Option<Span>) = p.parse_fields_definition()?
+        if fields_sp is .Some(sp) { end_sp = sp }
+        if ifaces.is_empty() && directives.is_empty() && fields.is_empty() {
+            fail ParseError.new(.EmptyExtension, Span.merge(ext_tok.span, end_sp), "object type extension must declare at least one interface, directive, or field")
+        }
+        return .TypeExtension(.Object(ObjectTypeExtension {
+            span: Span.merge(ext_tok.span, end_sp),
+            name: move name,
+            implements_interfaces: move ifaces,
+            directives: move directives,
+            fields: move fields,
+        }))
+    }
+    if kw == "interface" {
+        let _ = p.advance()?
+        let (name_tok, name): (Token, str) = p.expect_name()?
+        let end_sp: Span = name_tok.span
+        let (ifaces, iface_sp): (Vec<str>, Option<Span>) = p.parse_implements_interfaces()?
+        if iface_sp is .Some(sp) { end_sp = sp }
+        let directives: Vec<Directive> = p.parse_directives(true)?
+        if !directives.is_empty() { end_sp = directives[directives.len() - 1u64].span }
+        let (fields, fields_sp): (Vec<FieldDefinition>, Option<Span>) = p.parse_fields_definition()?
+        if fields_sp is .Some(sp) { end_sp = sp }
+        if ifaces.is_empty() && directives.is_empty() && fields.is_empty() {
+            fail ParseError.new(.EmptyExtension, Span.merge(ext_tok.span, end_sp), "interface type extension must declare at least one interface, directive, or field")
+        }
+        return .TypeExtension(.Interface(InterfaceTypeExtension {
+            span: Span.merge(ext_tok.span, end_sp),
+            name: move name,
+            implements_interfaces: move ifaces,
+            directives: move directives,
+            fields: move fields,
+        }))
+    }
+    if kw == "union" {
+        let _ = p.advance()?
+        let (name_tok, name): (Token, str) = p.expect_name()?
+        let end_sp: Span = name_tok.span
+        let directives: Vec<Directive> = p.parse_directives(true)?
+        if !directives.is_empty() { end_sp = directives[directives.len() - 1u64].span }
+        let (types, types_sp): (Vec<str>, Option<Span>) = p.parse_union_members()?
+        if types_sp is .Some(sp) { end_sp = sp }
+        if directives.is_empty() && types.is_empty() {
+            fail ParseError.new(.EmptyExtension, Span.merge(ext_tok.span, end_sp), "union type extension must declare at least one directive or member type")
+        }
+        return .TypeExtension(.Union(UnionTypeExtension {
+            span: Span.merge(ext_tok.span, end_sp),
+            name: move name,
+            directives: move directives,
+            types: move types,
+        }))
+    }
+    if kw == "enum" {
+        let _ = p.advance()?
+        let (name_tok, name): (Token, str) = p.expect_name()?
+        let end_sp: Span = name_tok.span
+        let directives: Vec<Directive> = p.parse_directives(true)?
+        if !directives.is_empty() { end_sp = directives[directives.len() - 1u64].span }
+        let (values, vals_sp): (Vec<EnumValueDefinition>, Option<Span>) = p.parse_enum_values_definition()?
+        if vals_sp is .Some(sp) { end_sp = sp }
+        if directives.is_empty() && values.is_empty() {
+            fail ParseError.new(.EmptyExtension, Span.merge(ext_tok.span, end_sp), "enum type extension must declare at least one directive or enum value")
+        }
+        return .TypeExtension(.Enum(EnumTypeExtension {
+            span: Span.merge(ext_tok.span, end_sp),
+            name: move name,
+            directives: move directives,
+            values: move values,
+        }))
+    }
+    if kw == "input" {
+        let _ = p.advance()?
+        let (name_tok, name): (Token, str) = p.expect_name()?
+        let end_sp: Span = name_tok.span
+        let directives: Vec<Directive> = p.parse_directives(true)?
+        if !directives.is_empty() { end_sp = directives[directives.len() - 1u64].span }
+        let (fields, fields_sp): (Vec<InputValueDefinition>, Option<Span>) = p.parse_input_fields_definition()?
+        if fields_sp is .Some(sp) { end_sp = sp }
+        if directives.is_empty() && fields.is_empty() {
+            fail ParseError.new(.EmptyExtension, Span.merge(ext_tok.span, end_sp), "input object type extension must declare at least one directive or input field")
+        }
+        return .TypeExtension(.InputObject(InputObjectTypeExtension {
+            span: Span.merge(ext_tok.span, end_sp),
+            name: move name,
+            directives: move directives,
+            fields: move fields,
+        }))
+    }
+    fail ParseError.new(
+        .UnexpectedToken,
+        tok.span,
+        "unexpected '${kw}' after 'extend', expected schema, scalar, type, interface, union, enum, or input",
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Top-Level Definition Dispatch & Document Entry Points
+// ---------------------------------------------------------------------------
+
+priv fn Parser.parse_definition(mut p: Parser, mode: ParseMode) -> Definition fails { ParseError } {
+    let tok: Token = p.cur_tok()?
+
+    // Shorthand anonymous query `{ ... }`
+    if tok.kind is .LBrace {
+        if mode is .SchemaOnly {
+            fail ParseError.new(.DisallowedDefinition, tok.span, "executable selection set is not allowed in a schema document")
+        }
+        return .Operation(p.parse_operation()?)
+    }
+
+    // Described SDL definition
+    if tok.kind is .StringValue | .BlockString {
+        if mode is .QueryOnly {
+            fail ParseError.new(.DisallowedDefinition, tok.span, "type system description is not allowed in an executable query document")
+        }
+        let (desc_tok, desc_str): (Token, str) = p.parse_string_token()?
+        let opt_desc: Option<str> = .Some(move desc_str)
+        return p.parse_described_sdl(move opt_desc, .Some(desc_tok.span))?
+    }
+
+    if !(tok.kind is .Name) {
+        if tok.kind is .Eof {
+            fail ParseError.new(.UnexpectedEof, tok.span, "unexpected EOF, expected definition")
+        }
+        fail ParseError.new(.UnexpectedToken, tok.span, "unexpected '${p.tok_text(tok)}', expected definition")
+    }
+
+    let kw: view str = p.tok_text(tok)
+    if kw == "query" || kw == "mutation" || kw == "subscription" {
+        if mode is .SchemaOnly {
+            fail ParseError.new(.DisallowedDefinition, tok.span, "executable '${kw}' operation is not allowed in a schema document")
+        }
+        return .Operation(p.parse_operation()?)
+    }
+    if kw == "fragment" {
+        if mode is .SchemaOnly {
+            fail ParseError.new(.DisallowedDefinition, tok.span, "executable 'fragment' definition is not allowed in a schema document")
+        }
+        return .Fragment(p.parse_fragment_definition()?)
+    }
+    if kw == "extend" {
+        if mode is .QueryOnly {
+            fail ParseError.new(.DisallowedDefinition, tok.span, "type system extension is not allowed in an executable query document")
+        }
+        return p.parse_extension()?
+    }
+    if kw == "schema" || kw == "scalar" || kw == "type" || kw == "interface"
+        || kw == "union" || kw == "enum" || kw == "input" || kw == "directive"
+    {
+        if mode is .QueryOnly {
+            fail ParseError.new(.DisallowedDefinition, tok.span, "type system '${kw}' definition is not allowed in an executable query document")
+        }
+        let no_desc: Option<str> = .None
+        return p.parse_described_sdl(move no_desc, .None)?
+    }
+
+    match mode {
+        .QueryOnly => fail ParseError.new(
+            .UnexpectedToken,
+            tok.span,
+            "unexpected '${kw}', expected '{', query, mutation, subscription, or fragment",
+        ),
+        .SchemaOnly => fail ParseError.new(
+            .UnexpectedToken,
+            tok.span,
+            "unexpected '${kw}', expected schema, scalar, type, interface, union, enum, input, directive, or extend",
+        ),
+        .Unified => fail ParseError.new(
+            .UnexpectedToken,
+            tok.span,
+            "unexpected '${kw}', expected executable or type system definition",
+        ),
+    }
+}
+
+priv fn Parser.parse_described_sdl(mut p: Parser, move description: Option<str>, desc_span: Option<Span>) -> Definition fails { ParseError } {
+    let tok: Token = p.cur_tok()?
+    if !(tok.kind is .Name) {
+        if tok.kind is .Eof {
+            fail ParseError.new(.UnexpectedEof, tok.span, "unexpected EOF after description, expected type system definition")
+        }
+        fail ParseError.new(.UnexpectedToken, tok.span, "unexpected '${p.tok_text(tok)}' after description")
+    }
+    let kw: view str = p.tok_text(tok)
+    if kw == "schema" { return .Schema(p.parse_schema_definition(move description, desc_span)?) }
+    if kw == "scalar" { return .Type(.Scalar(p.parse_scalar_type(move description, desc_span)?)) }
+    if kw == "type" { return .Type(.Object(p.parse_object_type(move description, desc_span)?)) }
+    if kw == "interface" { return .Type(.Interface(p.parse_interface_type(move description, desc_span)?)) }
+    if kw == "union" { return .Type(.Union(p.parse_union_type(move description, desc_span)?)) }
+    if kw == "enum" { return .Type(.Enum(p.parse_enum_type(move description, desc_span)?)) }
+    if kw == "input" { return .Type(.InputObject(p.parse_input_object_type(move description, desc_span)?)) }
+    if kw == "directive" { return .Directive(p.parse_directive_definition(move description, desc_span)?) }
+    fail ParseError.new(
+        .UnexpectedToken,
+        tok.span,
+        "unexpected '${kw}' after description, expected schema, scalar, type, interface, union, enum, input, or directive",
+    )
+}
+
+priv fn parse_with_mode(source: str, options: ParseOptions, mode: ParseMode) -> Document fails { ParseError } {
+    let p: Parser = Parser.new(source, options)
+    let first: Token = p.cur_tok()?
+    if first.kind is .Eof {
+        fail ParseError.new(.UnexpectedEof, first.span, "empty GraphQL document: expected at least one definition")
+    }
+    let defs: Vec<Definition> = Vec.with_capacity<Definition>(4u64)
+    while !(p.cur_tok()?.kind is .Eof) {
+        defs.push(p.parse_definition(mode)?)
+    }
+    Document { definitions: move defs }
+}
+
+/// Parse an executable GraphQL document (operations and fragments only) with default limits.
+pub fn parse_query(source: str) -> Document fails { ParseError } {
+    parse_with_mode(source, ParseOptions.default(), .QueryOnly)?
+}
+
+/// Parse an executable GraphQL document with custom `ParseOptions`.
+pub fn parse_query_with(source: str, options: ParseOptions) -> Document fails { ParseError } {
+    parse_with_mode(source, options, .QueryOnly)?
+}
+
+/// Parse a GraphQL Schema Definition Language (SDL) document (type system definitions
+/// and extensions only) with default limits.
+pub fn parse_schema(source: str) -> Document fails { ParseError } {
+    parse_with_mode(source, ParseOptions.default(), .SchemaOnly)?
+}
+
+/// Parse a GraphQL SDL document with custom `ParseOptions`.
+pub fn parse_schema_with(source: str, options: ParseOptions) -> Document fails { ParseError } {
+    parse_with_mode(source, options, .SchemaOnly)?
+}
+
+/// Parse any unified GraphQL October 2021 document (executable definitions,
+/// type system definitions, and type system extensions) with default limits.
+pub fn parse_document(source: str) -> Document fails { ParseError } {
+    parse_with_mode(source, ParseOptions.default(), .Unified)?
+}
+
+/// Parse a unified GraphQL October 2021 document with custom `ParseOptions`.
+pub fn parse_document_with(source: str, options: ParseOptions) -> Document fails { ParseError } {
+    parse_with_mode(source, options, .Unified)?
+}
+
+/// Parse a single executable definition (`Operation` or `Fragment`) from the start of `source`
+/// and return `(definition, remaining_source)` without lexing non-GraphQL trailing content.
+pub fn consume_executable_definition(source: str) -> (Definition, str) fails { ParseError } {
+    let p: Parser = Parser.new(source, ParseOptions.default())
+    let def: Definition = p.parse_definition(.QueryOnly)?
+    // Skip trailing ignored whitespace/comments/commas so the remainder starts cleanly.
+    p.lex.skip_ignored()?
+    let rem_off: u64 = if p.has_cur { p.cur.span.start } else { p.lex.offset() }
+    let rem: str = if rem_off < source.len() {
+        source[rem_off..source.len()].clone()
+    } else {
+        ""
+    }
+    (move def, move rem)
+}

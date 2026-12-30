@@ -1,0 +1,847 @@
+/// Static query validator and O(N) DAG-memoized depth/complexity analyzer for
+/// GraphQL executable documents (DoS-safe against fragment cycles and expansion bombs).
+namespace graphql_parser
+
+// ---------------------------------------------------------------------------
+// Validation Diagnostics & Query Limit Configuration
+// ---------------------------------------------------------------------------
+
+/// Classification of static query validation and DoS-limit violations.
+@derive(Copy, Eq, Show)
+pub enum ValidationErrorKind {
+    DuplicateOperationName,
+    AnonymousOperationNotAlone,
+    DuplicateFragmentName,
+    UndefinedFragment,
+    UnusedFragment,
+    FragmentCycle,
+    DuplicateVariableName,
+    UndefinedVariable,
+    UnusedVariable,
+    DuplicateArgumentName,
+    DuplicateObjectFieldName,
+    DepthLimitExceeded,
+    FieldCountExceeded,
+    ComplexityLimitExceeded,
+    AliasLimitExceeded,
+    DirectiveLimitExceeded,
+}
+
+/// One static validation error with source span and offending identifier (if applicable).
+@derive(Eq, Show)
+pub struct ValidationError {
+    pub kind: ValidationErrorKind,
+    pub span: Span,
+    pub name: str,
+    pub message: str,
+}
+
+/// Construct a `ValidationError`.
+pub fn ValidationError.new(kind: ValidationErrorKind, span: Span, name: str, message: str) -> ValidationError {
+    ValidationError { kind, span, name: name.clone(), message: message.clone() }
+}
+
+/// Human-readable formatting of a `ValidationError`.
+pub fn ValidationError.format(e: ValidationError) -> str {
+    "validation error at ${e.span.line}:${e.span.col}: ${e.message}"
+}
+
+/// Aggregated validation result returned by `validate_query` and `validate_query_with_limits`.
+@derive(Eq, Show)
+pub struct ValidationReport {
+    pub errors: Vec<ValidationError>,
+}
+
+/// True iff validation produced zero errors.
+@inline
+pub fn ValidationReport.is_valid(r: ValidationReport) -> bool {
+    r.errors.is_empty()
+}
+
+/// Configurable DoS protection budgets for GraphQL gateway query admission (`0` = disabled).
+@derive(Copy, Eq, Show)
+pub struct QueryLimits {
+    pub max_depth: u64 = 0u64,
+    pub max_fields: u64 = 0u64,
+    pub max_complexity: u64 = 0u64,
+    pub max_aliases: u64 = 0u64,
+    pub max_directives: u64 = 0u64,
+}
+
+/// Structural metrics computed by `analyze_query` in O(V + E) time via fragment DAG memoization.
+@derive(Eq, Show)
+pub struct QueryAnalysis {
+    pub operation_count: u64,
+    pub fragment_count: u64,
+    /// Maximum selection nesting depth across all operations (expanding fragments, cycle-safe).
+    pub query_depth: u64,
+    /// Total expanded concrete fields across all operations (saturating on exponential fragment DAGs).
+    pub field_count: u64,
+    /// Raw syntactic `Field` AST node count across the document before fragment expansion.
+    pub raw_field_count: u64,
+    /// Depth-weighted selection complexity (`sum(depth)` over all expanded fields, saturating `u64`).
+    pub selection_complexity: u64,
+    /// Total expanded field aliases across all operations (saturating `u64`).
+    pub alias_count: u64,
+    /// Total expanded directives across all operations (saturating `u64`).
+    pub directive_count: u64,
+    /// Raw syntactic `...Fragment` spread count across the document.
+    pub fragment_spread_count: u64,
+    /// True iff any fragment spread cycle was detected.
+    pub has_fragment_cycle: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic HashDoS-Safe SipHash Map Helper (Pure, `caps: []`)
+// ---------------------------------------------------------------------------
+
+priv fn validator_sip_key(salt: u64) -> std.crypto.SipKey {
+    let b0: u8 = (0x67u64 ^ (salt & 0xFFu64)).to_u8()
+    let b1: u8 = (0x71u64 ^ ((salt >> 8u64) & 0xFFu64)).to_u8()
+    let b2: u8 = (0x6Cu64 ^ ((salt >> 16u64) & 0xFFu64)).to_u8()
+    let b3: u8 = (0x70u64 ^ ((salt >> 24u64) & 0xFFu64)).to_u8()
+    std.crypto.SipKey.from_bytes([
+        b0, b1, b2, b3, 0x31u8, 0x38u8, 0xA5u8, 0x5Au8,
+        0x9Bu8, 0x42u8, 0xC3u8, 0x7Eu8, 0x11u8, 0xD4u8, 0x88u8, 0xF0u8,
+    ])
+}
+
+priv fn new_name_map(salt: u64, cap: u64) -> std.SecureMap<str, u64> {
+    std.SecureMap.with_key_and_capacity<str, u64>(validator_sip_key(salt), cap)
+}
+
+// ---------------------------------------------------------------------------
+// Internal AST Collection Helpers
+// ---------------------------------------------------------------------------
+
+priv struct VarUse {
+    name: str,
+    span: Span,
+}
+
+priv struct SpreadUse {
+    name: str,
+    span: Span,
+}
+
+priv fn collect_value_info(
+    val: Value,
+    mut vars: Vec<VarUse>,
+    mut errors: Vec<ValidationError>,
+    check_dups: bool,
+    salt: u64,
+) {
+    match val {
+        .Variable(name) => vars.push(VarUse { name: name.clone(), span: Span.zero() }),
+        .List(items) => {
+            for item in items {
+                collect_value_info(item, mut vars, mut errors, check_dups, salt)
+            }
+        }
+        .Object(fields) => {
+            if check_dups && fields.len() > 1u64 {
+                let seen: std.SecureMap<str, u64> = new_name_map(salt, fields.len())
+                for fld in fields {
+                    if seen.contains_str(fld.name) {
+                        errors.push(ValidationError.new(
+                            .DuplicateObjectFieldName,
+                            fld.span,
+                            fld.name,
+                            "duplicate input object field '${fld.name}'",
+                        ))
+                    } else {
+                        seen.insert(fld.name.clone(), 1u64)
+                    }
+                }
+            }
+            for fld in fields {
+                collect_value_info_with_span(fld.value, fld.span, mut vars, mut errors, check_dups, salt)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn collect_value_info_with_span(
+    val: Value,
+    fallback_span: Span,
+    mut vars: Vec<VarUse>,
+    mut errors: Vec<ValidationError>,
+    check_dups: bool,
+    salt: u64,
+) {
+    match val {
+        .Variable(name) => vars.push(VarUse { name: name.clone(), span: fallback_span }),
+        .List(items) => {
+            for item in items {
+                collect_value_info_with_span(item, fallback_span, mut vars, mut errors, check_dups, salt)
+            }
+        }
+        .Object(fields) => {
+            if check_dups && fields.len() > 1u64 {
+                let seen: std.SecureMap<str, u64> = new_name_map(salt, fields.len())
+                for fld in fields {
+                    if seen.contains_str(fld.name) {
+                        errors.push(ValidationError.new(
+                            .DuplicateObjectFieldName,
+                            fld.span,
+                            fld.name,
+                            "duplicate input object field '${fld.name}'",
+                        ))
+                    } else {
+                        seen.insert(fld.name.clone(), 1u64)
+                    }
+                }
+            }
+            for fld in fields {
+                collect_value_info_with_span(fld.value, fld.span, mut vars, mut errors, check_dups, salt)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn collect_arguments_info(
+    args: [Argument],
+    mut vars: Vec<VarUse>,
+    mut errors: Vec<ValidationError>,
+    check_dups: bool,
+    salt: u64,
+) {
+    if check_dups && args.len() > 1u64 {
+        let seen: std.SecureMap<str, u64> = new_name_map(salt, args.len())
+        for arg in args {
+            if seen.contains_str(arg.name) {
+                errors.push(ValidationError.new(
+                    .DuplicateArgumentName,
+                    arg.span,
+                    arg.name,
+                    "duplicate argument '${arg.name}'",
+                ))
+            } else {
+                seen.insert(arg.name.clone(), 1u64)
+            }
+        }
+    }
+    for arg in args {
+        collect_value_info_with_span(arg.value, arg.span, mut vars, mut errors, check_dups, salt)
+    }
+}
+
+priv fn collect_directives_info(
+    dirs: [Directive],
+    mut vars: Vec<VarUse>,
+    mut errors: Vec<ValidationError>,
+    check_dups: bool,
+    salt: u64,
+) {
+    for d in dirs {
+        collect_arguments_info(d.arguments.view_of(), mut vars, mut errors, check_dups, salt)
+    }
+}
+
+priv fn collect_selection_set_info(
+    ss: SelectionSet,
+    mut vars: Vec<VarUse>,
+    mut spreads: Vec<SpreadUse>,
+    mut errors: Vec<ValidationError>,
+    check_dups: bool,
+    salt: u64,
+) {
+    for sel in ss.items {
+        match sel {
+            .Field(fld) => {
+                collect_arguments_info(fld.arguments.view_of(), mut vars, mut errors, check_dups, salt)
+                collect_directives_info(fld.directives.view_of(), mut vars, mut errors, check_dups, salt)
+                if fld.selection_set is .Some(sub) {
+                    collect_selection_set_info(sub, mut vars, mut spreads, mut errors, check_dups, salt)
+                }
+            }
+            .FragmentSpread(fs) => {
+                spreads.push(SpreadUse { name: fs.fragment_name.clone(), span: fs.span })
+                collect_directives_info(fs.directives.view_of(), mut vars, mut errors, check_dups, salt)
+            }
+            .InlineFragment(inf) => {
+                collect_directives_info(inf.directives.view_of(), mut vars, mut errors, check_dups, salt)
+                collect_selection_set_info(inf.selection_set, mut vars, mut spreads, mut errors, check_dups, salt)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cycle Detection DFS (3-Color Marking)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct FragEdge {
+    target: u64,
+    span: Span,
+}
+
+priv fn dfs_fragment_cycles(
+    u: u64,
+    adj: [Vec<FragEdge>],
+    frag_names: [str],
+    mut color: Vec<u8>,
+    mut errors: Vec<ValidationError>,
+) {
+    color[u] = 1u8
+    let edges: [FragEdge] = adj[u].view_of()
+    for e in edges {
+        let v: u64 = e.target
+        let c: u8 = color[v]
+        if c == 1u8 {
+            errors.push(ValidationError.new(
+                .FragmentCycle,
+                e.span,
+                frag_names[v],
+                "fragment '${frag_names[v]}' cannot spread itself cyclically (via '${frag_names[u]}')",
+            ))
+        } else if c == 0u8 {
+            dfs_fragment_cycles(v, adj, frag_names, mut color, mut errors)
+        }
+    }
+    color[u] = 2u8
+}
+
+/// Mark every fragment index transitively reachable from `initial_spreads` into `visited`.
+priv fn mark_reachable_fragments(
+    initial_spreads: [SpreadUse],
+    frag_map: std.SecureMap<str, u64>,
+    adj: [Vec<FragEdge>],
+    mut visited: Vec<bool>,
+) {
+    let stack: Vec<u64> = Vec.new<u64>()
+    for sp in initial_spreads {
+        if frag_map.get_view_str(sp.name) is .Some(fid_v) {
+            let fid: u64 = fid_v
+            if !visited[fid] {
+                visited[fid] = true
+                stack.push(fid)
+            }
+        }
+    }
+    while !stack.is_empty() {
+        let cur: u64 = stack.pop() ?? 0u64
+        let edges: [FragEdge] = adj[cur].view_of()
+        for e in edges {
+            if !visited[e.target] {
+                visited[e.target] = true
+                stack.push(e.target)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Static Query Validator
+// ---------------------------------------------------------------------------
+
+/// Run static GraphQL executable validation on `doc`:
+/// - Duplicate operation names & lone anonymous operation rule
+/// - Duplicate fragment names, undefined fragment spreads, unused fragments, and fragment cycles
+/// - Duplicate variable names, undefined variable uses (including transitively across fragments),
+///   and unused declared variables
+/// - Duplicate argument names and duplicate input object literal field names
+pub fn validate_query(doc: Document) -> ValidationReport {
+    let errors: Vec<ValidationError> = Vec.new<ValidationError>()
+    let salt: u64 = doc.definitions.len()
+
+    // Step 1: Index all operations and fragments.
+    let op_def_idxs: Vec<u64> = Vec.new<u64>()
+    let frag_def_idxs: Vec<u64> = Vec.new<u64>()
+    let frag_names: Vec<str> = Vec.new<str>()
+    let frag_spans: Vec<Span> = Vec.new<Span>()
+
+    let seen_ops: std.SecureMap<str, u64> = new_name_map(salt ^ 1u64, 8u64)
+    let frag_map: std.SecureMap<str, u64> = new_name_map(salt ^ 2u64, 8u64)
+
+    for def_idx in 0u64..doc.definitions.len() {
+        match doc.definitions[def_idx] {
+            .Operation(op) => {
+                op_def_idxs.push(def_idx)
+                if op.name is .Some(name) {
+                    if seen_ops.contains_str(name) {
+                        errors.push(ValidationError.new(
+                            .DuplicateOperationName,
+                            op.span,
+                            name,
+                            "duplicate operation name '${name}'",
+                        ))
+                    } else {
+                        seen_ops.insert(name.clone(), def_idx)
+                    }
+                }
+            }
+            .Fragment(fr) => {
+                if frag_map.contains_str(fr.name) {
+                    errors.push(ValidationError.new(
+                        .DuplicateFragmentName,
+                        fr.span,
+                        fr.name,
+                        "duplicate fragment name '${fr.name}'",
+                    ))
+                } else {
+                    let fid: u64 = frag_def_idxs.len()
+                    frag_map.insert(fr.name.clone(), fid)
+                    frag_def_idxs.push(def_idx)
+                    frag_names.push(fr.name.clone())
+                    frag_spans.push(fr.span)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Rule 5.2.2.1: Lone anonymous operation.
+    if op_def_idxs.len() > 1u64 {
+        for op_def_idx in op_def_idxs {
+            if doc.definitions[op_def_idx] is .Operation(op) {
+                if op.name is .None {
+                    errors.push(ValidationError.new(
+                        .AnonymousOperationNotAlone,
+                        op.span,
+                        "",
+                        "anonymous operation must be the only defined operation in a document",
+                    ))
+                }
+            }
+        }
+    }
+
+    // Step 2: Collect per-fragment spreads, variable uses, and argument/object duplicates.
+    let frag_count: u64 = frag_def_idxs.len()
+    let frag_vars: Vec<Vec<VarUse>> = Vec.with_capacity<Vec<VarUse>>(frag_count)
+    let frag_adj: Vec<Vec<FragEdge>> = Vec.with_capacity<Vec<FragEdge>>(frag_count)
+
+    for fid in 0u64..frag_count {
+        let def_idx: u64 = frag_def_idxs[fid]
+        let vars: Vec<VarUse> = Vec.new<VarUse>()
+        let spreads: Vec<SpreadUse> = Vec.new<SpreadUse>()
+        if doc.definitions[def_idx] is .Fragment(fr) {
+            collect_directives_info(fr.directives.view_of(), mut vars, mut errors, true, salt ^ 3u64)
+            collect_selection_set_info(fr.selection_set, mut vars, mut spreads, mut errors, true, salt ^ 4u64)
+        }
+        let edges: Vec<FragEdge> = Vec.with_capacity<FragEdge>(spreads.len())
+        for sp in spreads {
+            if frag_map.get_view_str(sp.name) is .Some(target_v) {
+                let target: u64 = target_v
+                edges.push(FragEdge { target, span: sp.span })
+            } else {
+                errors.push(ValidationError.new(
+                    .UndefinedFragment,
+                    sp.span,
+                    sp.name,
+                    "fragment '${sp.name}' is not defined",
+                ))
+            }
+        }
+        frag_vars.push(move vars)
+        frag_adj.push(move edges)
+    }
+
+    // Step 3: Detect fragment cycles via 3-color DFS.
+    let color: Vec<u8> = Vec.filled<u8>(frag_count, 0u8)
+    for fid in 0u64..frag_count {
+        if color[fid] == 0u8 {
+            dfs_fragment_cycles(fid, frag_adj.view_of(), frag_names.view_of(), mut color, mut errors)
+        }
+    }
+
+    // Step 4: Validate each operation (variables, undefined spreads, transitive fragment reachability).
+    let any_op_used_frag: Vec<bool> = Vec.filled<bool>(frag_count, false)
+
+    for op_def_idx in op_def_idxs {
+        if doc.definitions[op_def_idx] is .Operation(op) {
+            let op_vars_map: std.SecureMap<str, u64> = new_name_map(salt ^ op_def_idx, op.variable_definitions.len())
+            let var_used: Vec<bool> = Vec.filled<bool>(op.variable_definitions.len(), false)
+            for vi in 0u64..op.variable_definitions.len() {
+                let vd: view VariableDefinition = op.variable_definitions[vi]
+                if op_vars_map.contains_str(vd.name) {
+                    errors.push(ValidationError.new(
+                        .DuplicateVariableName,
+                        vd.span,
+                        vd.name,
+                        "duplicate variable declaration '$${vd.name}'",
+                    ))
+                } else {
+                    op_vars_map.insert(vd.name.clone(), vi)
+                }
+                // Check duplicate object fields / directive args on variable definitions too.
+                let dummy_vars: Vec<VarUse> = Vec.new<VarUse>()
+                if vd.default_value is .Some(dv) {
+                    collect_value_info(dv, mut dummy_vars, mut errors, true, salt ^ 5u64)
+                }
+                collect_directives_info(vd.directives.view_of(), mut dummy_vars, mut errors, true, salt ^ 6u64)
+            }
+
+            let op_var_uses: Vec<VarUse> = Vec.new<VarUse>()
+            let op_spreads: Vec<SpreadUse> = Vec.new<SpreadUse>()
+            collect_directives_info(op.directives.view_of(), mut op_var_uses, mut errors, true, salt ^ 7u64)
+            collect_selection_set_info(op.selection_set, mut op_var_uses, mut op_spreads, mut errors, true, salt ^ 8u64)
+
+            for sp in op_spreads {
+                if !frag_map.contains_str(sp.name) {
+                    errors.push(ValidationError.new(
+                        .UndefinedFragment,
+                        sp.span,
+                        sp.name,
+                        "fragment '${sp.name}' is not defined",
+                    ))
+                }
+            }
+
+            // Compute fragments transitively reachable from this operation.
+            let op_frags: Vec<bool> = Vec.filled<bool>(frag_count, false)
+            mark_reachable_fragments(op_spreads.view_of(), frag_map, frag_adj.view_of(), mut op_frags)
+            for fid in 0u64..frag_count {
+                if op_frags[fid] {
+                    any_op_used_frag[fid] = true
+                }
+            }
+
+            // Check direct and transitive variable usages against declared variables.
+            let reported_undef: std.SecureMap<str, u64> = new_name_map(salt ^ 9u64, 4u64)
+            for vu in op_var_uses {
+                if op_vars_map.get_view_str(vu.name) is .Some(vi_v) {
+                    let vi: u64 = vi_v
+                    var_used[vi] = true
+                } else if !reported_undef.contains_str(vu.name) {
+                    reported_undef.insert(vu.name.clone(), 1u64)
+                    errors.push(ValidationError.new(
+                        .UndefinedVariable,
+                        vu.span,
+                        vu.name,
+                        "variable '$${vu.name}' is not defined by operation",
+                    ))
+                }
+            }
+            for fid in 0u64..frag_count {
+                if op_frags[fid] {
+                    for vu in frag_vars[fid] {
+                        if op_vars_map.get_view_str(vu.name) is .Some(vi_v) {
+                            let vi: u64 = vi_v
+                            var_used[vi] = true
+                        } else if !reported_undef.contains_str(vu.name) {
+                            reported_undef.insert(vu.name.clone(), 1u64)
+                            errors.push(ValidationError.new(
+                                .UndefinedVariable,
+                                vu.span,
+                                vu.name,
+                                "variable '$${vu.name}' used in fragment '${frag_names[fid]}' is not defined by operation",
+                            ))
+                        }
+                    }
+                }
+            }
+
+            // Report unused declared variables.
+            for vi in 0u64..op.variable_definitions.len() {
+                if !var_used[vi] {
+                    let vd: view VariableDefinition = op.variable_definitions[vi]
+                    errors.push(ValidationError.new(
+                        .UnusedVariable,
+                        vd.span,
+                        vd.name,
+                        "variable '$${vd.name}' is declared but never used",
+                    ))
+                }
+            }
+        }
+    }
+
+    // Step 5: Report unused fragments (only when at least one fragment exists).
+    for fid in 0u64..frag_count {
+        if !any_op_used_frag[fid] {
+            errors.push(ValidationError.new(
+                .UnusedFragment,
+                frag_spans[fid],
+                frag_names[fid],
+                "fragment '${frag_names[fid]}' is never used",
+            ))
+        }
+    }
+
+    ValidationReport { errors: move errors }
+}
+
+/// Validate `doc` statically AND enforce DoS protection `QueryLimits`.
+pub fn validate_query_with_limits(doc: Document, limits: QueryLimits) -> ValidationReport {
+    let report: ValidationReport = validate_query(doc)
+    let metrics: QueryAnalysis = analyze_query(doc)
+    let root_span: Span = if !doc.definitions.is_empty() {
+        match doc.definitions[0u64] {
+            .Operation(op) => op.span,
+            .Fragment(fr) => fr.span,
+            _ => Span.zero(),
+        }
+    } else {
+        Span.zero()
+    }
+
+    if limits.max_depth > 0u64 && metrics.query_depth > limits.max_depth {
+        report.errors.push(ValidationError.new(
+            .DepthLimitExceeded,
+            root_span,
+            "",
+            "query depth ${metrics.query_depth} exceeds limit ${limits.max_depth}",
+        ))
+    }
+    if limits.max_fields > 0u64 && metrics.field_count > limits.max_fields {
+        report.errors.push(ValidationError.new(
+            .FieldCountExceeded,
+            root_span,
+            "",
+            "expanded field count ${metrics.field_count} exceeds limit ${limits.max_fields}",
+        ))
+    }
+    if limits.max_complexity > 0u64 && metrics.selection_complexity > limits.max_complexity {
+        report.errors.push(ValidationError.new(
+            .ComplexityLimitExceeded,
+            root_span,
+            "",
+            "selection complexity ${metrics.selection_complexity} exceeds limit ${limits.max_complexity}",
+        ))
+    }
+    if limits.max_aliases > 0u64 && metrics.alias_count > limits.max_aliases {
+        report.errors.push(ValidationError.new(
+            .AliasLimitExceeded,
+            root_span,
+            "",
+            "expanded alias count ${metrics.alias_count} exceeds limit ${limits.max_aliases}",
+        ))
+    }
+    if limits.max_directives > 0u64 && metrics.directive_count > limits.max_directives {
+        report.errors.push(ValidationError.new(
+            .DirectiveLimitExceeded,
+            root_span,
+            "",
+            "expanded directive count ${metrics.directive_count} exceeds limit ${limits.max_directives}",
+        ))
+    }
+    report
+}
+
+// ---------------------------------------------------------------------------
+// O(V + E) DAG-Memoized Depth & Selection Complexity Analyzer
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct SelStats {
+    max_depth: u64,
+    fields: u64,
+    /// Sum of 1-based relative depths of all expanded fields inside the selection set.
+    complexity: u64,
+    aliases: u64,
+    directives: u64,
+}
+
+@inline
+priv fn SelStats.zero() -> SelStats {
+    SelStats { max_depth: 0u64, fields: 0u64, complexity: 0u64, aliases: 0u64, directives: 0u64 }
+}
+
+priv struct Analyzer {
+    frag_def_idxs: Vec<u64>,
+    frag_map: std.SecureMap<str, u64>,
+    /// 0 = unvisited, 1 = visiting (cycle guard), 2 = memoized
+    frag_state: Vec<u8>,
+    frag_memo: Vec<SelStats>,
+    has_cycle: bool,
+}
+
+priv fn count_raw_selection_set(ss: SelectionSet, mut raw_fields: u64, mut raw_spreads: u64) {
+    for sel in ss.items {
+        match sel {
+            .Field(fld) => {
+                raw_fields = raw_fields.saturating_add(1u64)
+                if fld.selection_set is .Some(sub) {
+                    count_raw_selection_set(sub, mut raw_fields, mut raw_spreads)
+                }
+            }
+            .FragmentSpread(_) => {
+                raw_spreads = raw_spreads.saturating_add(1u64)
+            }
+            .InlineFragment(inf) => {
+                count_raw_selection_set(inf.selection_set, mut raw_fields, mut raw_spreads)
+            }
+        }
+    }
+}
+
+priv fn Analyzer.eval_fragment(mut a: Analyzer, doc: Document, fid: u64) -> SelStats {
+    let st: u8 = a.frag_state[fid]
+    if st == 2u8 {
+        return a.frag_memo[fid]
+    }
+    if st == 1u8 {
+        a.has_cycle = true
+        return SelStats.zero()
+    }
+    a.frag_state[fid] = 1u8
+    let def_idx: u64 = a.frag_def_idxs[fid]
+    let res: SelStats = if doc.definitions[def_idx] is .Fragment(fr) {
+        let body: SelStats = a.eval_selection_set(doc, fr.selection_set)
+        SelStats {
+            max_depth: body.max_depth,
+            fields: body.fields,
+            complexity: body.complexity,
+            aliases: body.aliases,
+            directives: fr.directives.len().saturating_add(body.directives),
+        }
+    } else {
+        SelStats.zero()
+    }
+    a.frag_memo[fid] = res
+    a.frag_state[fid] = 2u8
+    res
+}
+
+priv fn Analyzer.eval_selection_set(mut a: Analyzer, doc: Document, ss: SelectionSet) -> SelStats {
+    let acc: SelStats = SelStats.zero()
+    for sel in ss.items {
+        match sel {
+            .Field(fld) => {
+                let f_depth: u64 = 1u64
+                let f_fields: u64 = 1u64
+                let f_complexity: u64 = 1u64
+                let f_aliases: u64 = if fld.alias is .Some(_) { 1u64 } else { 0u64 }
+                let f_directives: u64 = fld.directives.len()
+                if fld.selection_set is .Some(sub) {
+                    let sub_s: SelStats = a.eval_selection_set(doc, sub)
+                    f_depth = 1u64.saturating_add(sub_s.max_depth)
+                    f_fields = 1u64.saturating_add(sub_s.fields)
+                    // Shifting a subtree down by +1 depth adds `sub_s.fields` to its weighted sum.
+                    f_complexity = 1u64.saturating_add(sub_s.complexity.saturating_add(sub_s.fields))
+                    f_aliases = f_aliases.saturating_add(sub_s.aliases)
+                    f_directives = f_directives.saturating_add(sub_s.directives)
+                }
+                if f_depth > acc.max_depth {
+                    acc.max_depth = f_depth
+                }
+                acc.fields = acc.fields.saturating_add(f_fields)
+                acc.complexity = acc.complexity.saturating_add(f_complexity)
+                acc.aliases = acc.aliases.saturating_add(f_aliases)
+                acc.directives = acc.directives.saturating_add(f_directives)
+            }
+            .InlineFragment(inf) => {
+                let sub_s: SelStats = a.eval_selection_set(doc, inf.selection_set)
+                if sub_s.max_depth > acc.max_depth {
+                    acc.max_depth = sub_s.max_depth
+                }
+                acc.fields = acc.fields.saturating_add(sub_s.fields)
+                acc.complexity = acc.complexity.saturating_add(sub_s.complexity)
+                acc.aliases = acc.aliases.saturating_add(sub_s.aliases)
+                acc.directives = acc.directives.saturating_add(inf.directives.len().saturating_add(sub_s.directives))
+            }
+            .FragmentSpread(fs) => {
+                acc.directives = acc.directives.saturating_add(fs.directives.len())
+                if a.frag_map.get_view_str(fs.fragment_name) is .Some(fid_v) {
+                    let fid: u64 = fid_v
+                    let fr_s: SelStats = a.eval_fragment(doc, fid)
+                    if fr_s.max_depth > acc.max_depth {
+                        acc.max_depth = fr_s.max_depth
+                    }
+                    acc.fields = acc.fields.saturating_add(fr_s.fields)
+                    acc.complexity = acc.complexity.saturating_add(fr_s.complexity)
+                    acc.aliases = acc.aliases.saturating_add(fr_s.aliases)
+                    acc.directives = acc.directives.saturating_add(fr_s.directives)
+                }
+            }
+        }
+    }
+    acc
+}
+
+/// Analyze depth, expanded field count, depth-weighted selection complexity, aliases,
+/// and directives of `doc` in O(V + E) time (safe against fragment cycles and DAG bombs).
+pub fn analyze_query(doc: Document) -> QueryAnalysis {
+    let salt: u64 = doc.definitions.len()
+    let frag_def_idxs: Vec<u64> = Vec.new<u64>()
+    let frag_map: std.SecureMap<str, u64> = new_name_map(salt ^ 0x55u64, 8u64)
+    let op_def_idxs: Vec<u64> = Vec.new<u64>()
+    let raw_fields: u64 = 0u64
+    let raw_spreads: u64 = 0u64
+
+    for def_idx in 0u64..doc.definitions.len() {
+        match doc.definitions[def_idx] {
+            .Operation(op) => {
+                op_def_idxs.push(def_idx)
+                count_raw_selection_set(op.selection_set, mut raw_fields, mut raw_spreads)
+            }
+            .Fragment(fr) => {
+                count_raw_selection_set(fr.selection_set, mut raw_fields, mut raw_spreads)
+                if !frag_map.contains_str(fr.name) {
+                    let fid: u64 = frag_def_idxs.len()
+                    frag_map.insert(fr.name.clone(), fid)
+                    frag_def_idxs.push(def_idx)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let frag_count: u64 = frag_def_idxs.len()
+    let a: Analyzer = Analyzer {
+        frag_def_idxs: move frag_def_idxs,
+        frag_map: move frag_map,
+        frag_state: Vec.filled<u8>(frag_count, 0u8),
+        frag_memo: Vec.filled<SelStats>(frag_count, SelStats.zero()),
+        has_cycle: false,
+    }
+
+    let max_depth: u64 = 0u64
+    let total_fields: u64 = 0u64
+    let total_complexity: u64 = 0u64
+    let total_aliases: u64 = 0u64
+    let total_directives: u64 = 0u64
+
+    for op_def_idx in op_def_idxs {
+        if doc.definitions[op_def_idx] is .Operation(op) {
+            let s: SelStats = a.eval_selection_set(doc, op.selection_set)
+            if s.max_depth > max_depth {
+                max_depth = s.max_depth
+            }
+            total_fields = total_fields.saturating_add(s.fields)
+            total_complexity = total_complexity.saturating_add(s.complexity)
+            total_aliases = total_aliases.saturating_add(s.aliases)
+            total_directives = total_directives.saturating_add(op.directives.len().saturating_add(s.directives))
+        }
+    }
+
+    // Ensure unused cyclic fragments still flag `has_fragment_cycle`.
+    for fid in 0u64..frag_count {
+        if a.frag_state[fid] == 0u8 {
+            let _ = a.eval_fragment(doc, fid)
+        }
+    }
+
+    QueryAnalysis {
+        operation_count: op_def_idxs.len(),
+        fragment_count: frag_count,
+        query_depth: max_depth,
+        field_count: total_fields,
+        raw_field_count: raw_fields,
+        selection_complexity: total_complexity,
+        alias_count: total_aliases,
+        directive_count: total_directives,
+        fragment_spread_count: raw_spreads,
+        has_fragment_cycle: a.has_cycle,
+    }
+}
+
+/// Convenience helper returning the maximum expanded selection nesting depth of `doc`.
+pub fn query_depth(doc: Document) -> u64 {
+    analyze_query(doc).query_depth
+}
+
+/// Convenience helper returning the total expanded field count of `doc`.
+pub fn field_count(doc: Document) -> u64 {
+    analyze_query(doc).field_count
+}
+
+/// Convenience helper returning the depth-weighted selection complexity of `doc`.
+pub fn selection_complexity(doc: Document) -> u64 {
+    analyze_query(doc).selection_complexity
+}

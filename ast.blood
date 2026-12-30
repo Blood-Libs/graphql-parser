@@ -1,0 +1,760 @@
+/// Typed Abstract Syntax Tree (AST) for GraphQL October 2021 Spec
+/// (Executable Queries + Schema Definition Language + Extensions).
+namespace graphql_parser
+
+// ---------------------------------------------------------------------------
+// Document & Top-Level Definitions
+// ---------------------------------------------------------------------------
+
+/// Root GraphQL document containing one or more definitions (executable, type system,
+/// and/or type system extensions).
+@derive(Eq, Show)
+pub struct Document {
+    pub definitions: Vec<Definition>,
+}
+
+/// Top-level definition in a GraphQL document.
+@derive(Eq, Show)
+pub enum Definition {
+    Operation(OperationDefinition),
+    Fragment(FragmentDefinition),
+    Schema(SchemaDefinition),
+    SchemaExtension(SchemaExtension),
+    Type(TypeDefinition),
+    TypeExtension(TypeExtension),
+    Directive(DirectiveDefinition),
+}
+
+// ---------------------------------------------------------------------------
+// Shared Primitives: Values, Types, Arguments, Directives
+// ---------------------------------------------------------------------------
+
+/// A named key-value pair inside an input object literal (`{ key: value }`).
+@derive(Eq, Show)
+pub struct ObjectField {
+    pub span: Span,
+    pub name: str,
+    pub value: Value,
+}
+
+/// A GraphQL value (constant or parameterized with `$variable`).
+@derive(Eq, Show)
+pub enum Value {
+    Variable(str),
+    Int(i64),
+    Float(f64),
+    String(str),
+    Boolean(bool),
+    Null,
+    Enum(str),
+    List(Vec<Value>),
+    Object(Vec<ObjectField>),
+}
+
+/// A GraphQL type reference (`Named`, `[T]`, `T!`).
+@derive(Eq, Show)
+pub enum TypeRef {
+    Named(str),
+    List(Box<TypeRef>),
+    NonNull(Box<TypeRef>),
+}
+
+/// A field or directive argument (`name: value`).
+@derive(Eq, Show)
+pub struct Argument {
+    pub span: Span,
+    pub name: str,
+    pub value: Value,
+}
+
+/// A directive application (`@name(arg: val)`).
+@derive(Eq, Show)
+pub struct Directive {
+    pub span: Span,
+    pub name: str,
+    pub arguments: Vec<Argument>,
+}
+
+// ---------------------------------------------------------------------------
+// Executable AST (Queries, Mutations, Subscriptions, Fragments)
+// ---------------------------------------------------------------------------
+
+/// Operation keyword kind.
+@derive(Copy, Eq, Show)
+pub enum OperationKind {
+    Query,
+    Mutation,
+    Subscription,
+}
+
+/// Keyword spelling for an `OperationKind`.
+pub fn OperationKind.as_str(kind: OperationKind) -> str {
+    match kind {
+        .Query => "query",
+        .Mutation => "mutation",
+        .Subscription => "subscription",
+    }
+}
+
+/// Variable declaration inside an operation header (`$name: Type = default @dir`).
+@derive(Eq, Show)
+pub struct VariableDefinition {
+    pub span: Span,
+    pub name: str,
+    pub var_type: TypeRef,
+    pub default_value: Option<Value>,
+    pub directives: Vec<Directive>,
+}
+
+/// Operation definition (explicit `query`/`mutation`/`subscription` or shorthand `{ ... }`).
+@derive(Eq, Show)
+pub struct OperationDefinition {
+    pub span: Span,
+    pub kind: OperationKind,
+    /// `true` for shorthand anonymous queries (`{ a }`), `false` when the keyword was written.
+    pub shorthand: bool,
+    pub name: Option<str>,
+    pub variable_definitions: Vec<VariableDefinition>,
+    pub directives: Vec<Directive>,
+    pub selection_set: SelectionSet,
+}
+
+/// Named reusable fragment definition (`fragment Name on Type @dirs { ... }`).
+@derive(Eq, Show)
+pub struct FragmentDefinition {
+    pub span: Span,
+    pub name: str,
+    pub type_condition: str,
+    pub directives: Vec<Directive>,
+    pub selection_set: SelectionSet,
+}
+
+/// Braced list of selections (`{ field ...Frag ... on T { ... } }`).
+@derive(Eq, Show)
+pub struct SelectionSet {
+    pub span: Span,
+    pub items: Vec<Selection>,
+}
+
+/// One item inside a `SelectionSet`.
+@derive(Eq, Show)
+pub enum Selection {
+    Field(Field),
+    FragmentSpread(FragmentSpread),
+    InlineFragment(InlineFragment),
+}
+
+/// A field selection (`alias: name(args) @dirs { sub_selections }`).
+@derive(Eq, Show)
+pub struct Field {
+    pub span: Span,
+    pub alias: Option<str>,
+    pub name: str,
+    pub arguments: Vec<Argument>,
+    pub directives: Vec<Directive>,
+    pub selection_set: Option<SelectionSet>,
+}
+
+/// A named fragment spread (`...FragmentName @dirs`).
+@derive(Eq, Show)
+pub struct FragmentSpread {
+    pub span: Span,
+    pub fragment_name: str,
+    pub directives: Vec<Directive>,
+}
+
+/// An inline fragment (`... on Type @dirs { ... }` or `... @dirs { ... }`).
+@derive(Eq, Show)
+pub struct InlineFragment {
+    pub span: Span,
+    pub type_condition: Option<str>,
+    pub directives: Vec<Directive>,
+    pub selection_set: SelectionSet,
+}
+
+// ---------------------------------------------------------------------------
+// Schema Definition Language (SDL) AST & Extensions
+// ---------------------------------------------------------------------------
+
+/// Root schema definition (`"desc" schema @dirs { query: Q, mutation: M, subscription: S }`).
+@derive(Eq, Show)
+pub struct SchemaDefinition {
+    pub span: Span,
+    pub description: Option<str>,
+    pub directives: Vec<Directive>,
+    pub query: Option<str>,
+    pub mutation: Option<str>,
+    pub subscription: Option<str>,
+}
+
+/// Schema extension (`extend schema @dirs { ... }`).
+@derive(Eq, Show)
+pub struct SchemaExtension {
+    pub span: Span,
+    pub directives: Vec<Directive>,
+    pub query: Option<str>,
+    pub mutation: Option<str>,
+    pub subscription: Option<str>,
+}
+
+/// Type system definition (`scalar`, `type`, `interface`, `union`, `enum`, `input`).
+@derive(Eq, Show)
+pub enum TypeDefinition {
+    Scalar(ScalarType),
+    Object(ObjectType),
+    Interface(InterfaceType),
+    Union(UnionType),
+    Enum(EnumType),
+    InputObject(InputObjectType),
+}
+
+/// Type system extension (`extend scalar|type|interface|union|enum|input`).
+@derive(Eq, Show)
+pub enum TypeExtension {
+    Scalar(ScalarTypeExtension),
+    Object(ObjectTypeExtension),
+    Interface(InterfaceTypeExtension),
+    Union(UnionTypeExtension),
+    Enum(EnumTypeExtension),
+    InputObject(InputObjectTypeExtension),
+}
+
+/// `scalar Name @dirs`
+@derive(Eq, Show)
+pub struct ScalarType {
+    pub span: Span,
+    pub description: Option<str>,
+    pub name: str,
+    pub directives: Vec<Directive>,
+}
+
+/// `extend scalar Name @dirs`
+@derive(Eq, Show)
+pub struct ScalarTypeExtension {
+    pub span: Span,
+    pub name: str,
+    pub directives: Vec<Directive>,
+}
+
+/// Field definition on an object or interface type.
+@derive(Eq, Show)
+pub struct FieldDefinition {
+    pub span: Span,
+    pub description: Option<str>,
+    pub name: str,
+    pub arguments: Vec<InputValueDefinition>,
+    pub field_type: TypeRef,
+    pub directives: Vec<Directive>,
+}
+
+/// Input value definition (field argument, directive argument, or input object field).
+@derive(Eq, Show)
+pub struct InputValueDefinition {
+    pub span: Span,
+    pub description: Option<str>,
+    pub name: str,
+    pub value_type: TypeRef,
+    pub default_value: Option<Value>,
+    pub directives: Vec<Directive>,
+}
+
+/// `type Name implements A & B @dirs { ... }`
+@derive(Eq, Show)
+pub struct ObjectType {
+    pub span: Span,
+    pub description: Option<str>,
+    pub name: str,
+    pub implements_interfaces: Vec<str>,
+    pub directives: Vec<Directive>,
+    pub fields: Vec<FieldDefinition>,
+}
+
+/// `extend type Name implements A & B @dirs { ... }`
+@derive(Eq, Show)
+pub struct ObjectTypeExtension {
+    pub span: Span,
+    pub name: str,
+    pub implements_interfaces: Vec<str>,
+    pub directives: Vec<Directive>,
+    pub fields: Vec<FieldDefinition>,
+}
+
+/// `interface Name implements A & B @dirs { ... }`
+@derive(Eq, Show)
+pub struct InterfaceType {
+    pub span: Span,
+    pub description: Option<str>,
+    pub name: str,
+    pub implements_interfaces: Vec<str>,
+    pub directives: Vec<Directive>,
+    pub fields: Vec<FieldDefinition>,
+}
+
+/// `extend interface Name implements A & B @dirs { ... }`
+@derive(Eq, Show)
+pub struct InterfaceTypeExtension {
+    pub span: Span,
+    pub name: str,
+    pub implements_interfaces: Vec<str>,
+    pub directives: Vec<Directive>,
+    pub fields: Vec<FieldDefinition>,
+}
+
+/// `union Name @dirs = A | B`
+@derive(Eq, Show)
+pub struct UnionType {
+    pub span: Span,
+    pub description: Option<str>,
+    pub name: str,
+    pub directives: Vec<Directive>,
+    pub types: Vec<str>,
+}
+
+/// `extend union Name @dirs = A | B`
+@derive(Eq, Show)
+pub struct UnionTypeExtension {
+    pub span: Span,
+    pub name: str,
+    pub directives: Vec<Directive>,
+    pub types: Vec<str>,
+}
+
+/// Enum value entry inside an `enum` definition or extension.
+@derive(Eq, Show)
+pub struct EnumValueDefinition {
+    pub span: Span,
+    pub description: Option<str>,
+    pub name: str,
+    pub directives: Vec<Directive>,
+}
+
+/// `enum Name @dirs { ... }`
+@derive(Eq, Show)
+pub struct EnumType {
+    pub span: Span,
+    pub description: Option<str>,
+    pub name: str,
+    pub directives: Vec<Directive>,
+    pub values: Vec<EnumValueDefinition>,
+}
+
+/// `extend enum Name @dirs { ... }`
+@derive(Eq, Show)
+pub struct EnumTypeExtension {
+    pub span: Span,
+    pub name: str,
+    pub directives: Vec<Directive>,
+    pub values: Vec<EnumValueDefinition>,
+}
+
+/// `input Name @dirs { ... }`
+@derive(Eq, Show)
+pub struct InputObjectType {
+    pub span: Span,
+    pub description: Option<str>,
+    pub name: str,
+    pub directives: Vec<Directive>,
+    pub fields: Vec<InputValueDefinition>,
+}
+
+/// `extend input Name @dirs { ... }`
+@derive(Eq, Show)
+pub struct InputObjectTypeExtension {
+    pub span: Span,
+    pub name: str,
+    pub directives: Vec<Directive>,
+    pub fields: Vec<InputValueDefinition>,
+}
+
+/// All 19 directive locations from the GraphQL October 2021 Specification.
+@derive(Copy, Eq, Hash, Show)
+pub enum DirectiveLocation {
+    // Executable directive locations (8)
+    Query,
+    Mutation,
+    Subscription,
+    Field,
+    FragmentDefinition,
+    FragmentSpread,
+    InlineFragment,
+    VariableDefinition,
+
+    // Type system directive locations (11)
+    Schema,
+    Scalar,
+    Object,
+    FieldDefinition,
+    ArgumentDefinition,
+    Interface,
+    Union,
+    Enum,
+    EnumValue,
+    InputObject,
+    InputFieldDefinition,
+}
+
+/// GraphQL SDL spelling of a `DirectiveLocation`.
+pub fn DirectiveLocation.as_str(loc: DirectiveLocation) -> str {
+    match loc {
+        .Query => "QUERY",
+        .Mutation => "MUTATION",
+        .Subscription => "SUBSCRIPTION",
+        .Field => "FIELD",
+        .FragmentDefinition => "FRAGMENT_DEFINITION",
+        .FragmentSpread => "FRAGMENT_SPREAD",
+        .InlineFragment => "INLINE_FRAGMENT",
+        .VariableDefinition => "VARIABLE_DEFINITION",
+        .Schema => "SCHEMA",
+        .Scalar => "SCALAR",
+        .Object => "OBJECT",
+        .FieldDefinition => "FIELD_DEFINITION",
+        .ArgumentDefinition => "ARGUMENT_DEFINITION",
+        .Interface => "INTERFACE",
+        .Union => "UNION",
+        .Enum => "ENUM",
+        .EnumValue => "ENUM_VALUE",
+        .InputObject => "INPUT_OBJECT",
+        .InputFieldDefinition => "INPUT_FIELD_DEFINITION",
+    }
+}
+
+/// Parse a GraphQL SDL directive location name.
+pub fn DirectiveLocation.parse(s: str) -> Option<DirectiveLocation> {
+    if s == "QUERY" { return .Some(.Query) }
+    if s == "MUTATION" { return .Some(.Mutation) }
+    if s == "SUBSCRIPTION" { return .Some(.Subscription) }
+    if s == "FIELD" { return .Some(.Field) }
+    if s == "FRAGMENT_DEFINITION" { return .Some(.FragmentDefinition) }
+    if s == "FRAGMENT_SPREAD" { return .Some(.FragmentSpread) }
+    if s == "INLINE_FRAGMENT" { return .Some(.InlineFragment) }
+    if s == "VARIABLE_DEFINITION" { return .Some(.VariableDefinition) }
+    if s == "SCHEMA" { return .Some(.Schema) }
+    if s == "SCALAR" { return .Some(.Scalar) }
+    if s == "OBJECT" { return .Some(.Object) }
+    if s == "FIELD_DEFINITION" { return .Some(.FieldDefinition) }
+    if s == "ARGUMENT_DEFINITION" { return .Some(.ArgumentDefinition) }
+    if s == "INTERFACE" { return .Some(.Interface) }
+    if s == "UNION" { return .Some(.Union) }
+    if s == "ENUM" { return .Some(.Enum) }
+    if s == "ENUM_VALUE" { return .Some(.EnumValue) }
+    if s == "INPUT_OBJECT" { return .Some(.InputObject) }
+    if s == "INPUT_FIELD_DEFINITION" { return .Some(.InputFieldDefinition) }
+    .None
+}
+
+/// True iff `loc` is an executable directive location (October 2021 Spec).
+pub fn DirectiveLocation.is_executable(loc: DirectiveLocation) -> bool {
+    match loc {
+        .Query | .Mutation | .Subscription | .Field | .FragmentDefinition | .FragmentSpread
+        | .InlineFragment | .VariableDefinition => true,
+        _ => false,
+    }
+}
+
+/// True iff `loc` is a type system directive location (October 2021 Spec).
+pub fn DirectiveLocation.is_type_system(loc: DirectiveLocation) -> bool {
+    !loc.is_executable()
+}
+
+/// `directive @name(args) repeatable? on LOC1 | LOC2`
+@derive(Eq, Show)
+pub struct DirectiveDefinition {
+    pub span: Span,
+    pub description: Option<str>,
+    pub name: str,
+    pub arguments: Vec<InputValueDefinition>,
+    pub repeatable: bool,
+    pub locations: Vec<DirectiveLocation>,
+}
+
+// ---------------------------------------------------------------------------
+// Structural Comparison Helpers (Span-Insensitive Round-Trip Equality)
+// ---------------------------------------------------------------------------
+
+priv fn strip_value(v: Value) -> Value {
+    match v {
+        .Variable(s) => .Variable(s.clone()),
+        .Int(n) => .Int(n),
+        .Float(f) => .Float(f),
+        .String(s) => .String(s.clone()),
+        .Boolean(b) => .Boolean(b),
+        .Null => .Null,
+        .Enum(s) => .Enum(s.clone()),
+        .List(items) => {
+            let out: Vec<Value> = Vec.with_capacity<Value>(items.len())
+            for it in items { out.push(strip_value(it)) }
+            .List(move out)
+        }
+        .Object(fields) => {
+            let out: Vec<ObjectField> = Vec.with_capacity<ObjectField>(fields.len())
+            for f in fields {
+                out.push(ObjectField { span: Span.zero(), name: f.name.clone(), value: strip_value(f.value) })
+            }
+            .Object(move out)
+        }
+    }
+}
+
+priv fn strip_arguments(args: [Argument]) -> Vec<Argument> {
+    let out: Vec<Argument> = Vec.with_capacity<Argument>(args.len())
+    for a in args {
+        out.push(Argument { span: Span.zero(), name: a.name.clone(), value: strip_value(a.value) })
+    }
+    out
+}
+
+priv fn strip_directives(dirs: [Directive]) -> Vec<Directive> {
+    let out: Vec<Directive> = Vec.with_capacity<Directive>(dirs.len())
+    for d in dirs {
+        out.push(Directive {
+            span: Span.zero(),
+            name: d.name.clone(),
+            arguments: strip_arguments(d.arguments.view_of()),
+        })
+    }
+    out
+}
+
+priv fn strip_selection_set(ss: SelectionSet) -> SelectionSet {
+    let out: Vec<Selection> = Vec.with_capacity<Selection>(ss.items.len())
+    for item in ss.items {
+        match item {
+            .Field(f) => {
+                let sub: Option<SelectionSet> = match f.selection_set {
+                    .Some(s) => .Some(strip_selection_set(s)),
+                    .None => .None,
+                }
+                out.push(.Field(Field {
+                    span: Span.zero(),
+                    alias: f.alias.clone(),
+                    name: f.name.clone(),
+                    arguments: strip_arguments(f.arguments.view_of()),
+                    directives: strip_directives(f.directives.view_of()),
+                    selection_set: move sub,
+                }))
+            }
+            .FragmentSpread(fs) => {
+                out.push(.FragmentSpread(FragmentSpread {
+                    span: Span.zero(),
+                    fragment_name: fs.fragment_name.clone(),
+                    directives: strip_directives(fs.directives.view_of()),
+                }))
+            }
+            .InlineFragment(inf) => {
+                out.push(.InlineFragment(InlineFragment {
+                    span: Span.zero(),
+                    type_condition: inf.type_condition.clone(),
+                    directives: strip_directives(inf.directives.view_of()),
+                    selection_set: strip_selection_set(inf.selection_set),
+                }))
+            }
+        }
+    }
+    SelectionSet { span: Span.zero(), items: move out }
+}
+
+priv fn strip_input_values(vals: [InputValueDefinition]) -> Vec<InputValueDefinition> {
+    let out: Vec<InputValueDefinition> = Vec.with_capacity<InputValueDefinition>(vals.len())
+    for v in vals {
+        let def_val: Option<Value> = match v.default_value {
+            .Some(dv) => .Some(strip_value(dv)),
+            .None => .None,
+        }
+        out.push(InputValueDefinition {
+            span: Span.zero(),
+            description: v.description.clone(),
+            name: v.name.clone(),
+            value_type: v.value_type.clone(),
+            default_value: move def_val,
+            directives: strip_directives(v.directives.view_of()),
+        })
+    }
+    out
+}
+
+priv fn strip_field_defs(fields: [FieldDefinition]) -> Vec<FieldDefinition> {
+    let out: Vec<FieldDefinition> = Vec.with_capacity<FieldDefinition>(fields.len())
+    for f in fields {
+        out.push(FieldDefinition {
+            span: Span.zero(),
+            description: f.description.clone(),
+            name: f.name.clone(),
+            arguments: strip_input_values(f.arguments.view_of()),
+            field_type: f.field_type.clone(),
+            directives: strip_directives(f.directives.view_of()),
+        })
+    }
+    out
+}
+
+priv fn strip_enum_values(vals: [EnumValueDefinition]) -> Vec<EnumValueDefinition> {
+    let out: Vec<EnumValueDefinition> = Vec.with_capacity<EnumValueDefinition>(vals.len())
+    for v in vals {
+        out.push(EnumValueDefinition {
+            span: Span.zero(),
+            description: v.description.clone(),
+            name: v.name.clone(),
+            directives: strip_directives(v.directives.view_of()),
+        })
+    }
+    out
+}
+
+priv fn strip_definition(def: Definition) -> Definition {
+    match def {
+        .Operation(op) => {
+            let vars: Vec<VariableDefinition> = Vec.with_capacity<VariableDefinition>(op.variable_definitions.len())
+            for v in op.variable_definitions {
+                let def_val: Option<Value> = match v.default_value {
+                    .Some(dv) => .Some(strip_value(dv)),
+                    .None => .None,
+                }
+                vars.push(VariableDefinition {
+                    span: Span.zero(),
+                    name: v.name.clone(),
+                    var_type: v.var_type.clone(),
+                    default_value: move def_val,
+                    directives: strip_directives(v.directives.view_of()),
+                })
+            }
+            .Operation(OperationDefinition {
+                span: Span.zero(),
+                kind: op.kind,
+                shorthand: op.shorthand,
+                name: op.name.clone(),
+                variable_definitions: move vars,
+                directives: strip_directives(op.directives.view_of()),
+                selection_set: strip_selection_set(op.selection_set),
+            })
+        }
+        .Fragment(fr) => .Fragment(FragmentDefinition {
+            span: Span.zero(),
+            name: fr.name.clone(),
+            type_condition: fr.type_condition.clone(),
+            directives: strip_directives(fr.directives.view_of()),
+            selection_set: strip_selection_set(fr.selection_set),
+        }),
+        .Schema(s) => .Schema(SchemaDefinition {
+            span: Span.zero(),
+            description: s.description.clone(),
+            directives: strip_directives(s.directives.view_of()),
+            query: s.query.clone(),
+            mutation: s.mutation.clone(),
+            subscription: s.subscription.clone(),
+        }),
+        .SchemaExtension(se) => .SchemaExtension(SchemaExtension {
+            span: Span.zero(),
+            directives: strip_directives(se.directives.view_of()),
+            query: se.query.clone(),
+            mutation: se.mutation.clone(),
+            subscription: se.subscription.clone(),
+        }),
+        .Type(td) => .Type(match td {
+            .Scalar(x) => .Scalar(ScalarType {
+                span: Span.zero(),
+                description: x.description.clone(),
+                name: x.name.clone(),
+                directives: strip_directives(x.directives.view_of()),
+            }),
+            .Object(x) => .Object(ObjectType {
+                span: Span.zero(),
+                description: x.description.clone(),
+                name: x.name.clone(),
+                implements_interfaces: x.implements_interfaces.clone(),
+                directives: strip_directives(x.directives.view_of()),
+                fields: strip_field_defs(x.fields.view_of()),
+            }),
+            .Interface(x) => .Interface(InterfaceType {
+                span: Span.zero(),
+                description: x.description.clone(),
+                name: x.name.clone(),
+                implements_interfaces: x.implements_interfaces.clone(),
+                directives: strip_directives(x.directives.view_of()),
+                fields: strip_field_defs(x.fields.view_of()),
+            }),
+            .Union(x) => .Union(UnionType {
+                span: Span.zero(),
+                description: x.description.clone(),
+                name: x.name.clone(),
+                directives: strip_directives(x.directives.view_of()),
+                types: x.types.clone(),
+            }),
+            .Enum(x) => .Enum(EnumType {
+                span: Span.zero(),
+                description: x.description.clone(),
+                name: x.name.clone(),
+                directives: strip_directives(x.directives.view_of()),
+                values: strip_enum_values(x.values.view_of()),
+            }),
+            .InputObject(x) => .InputObject(InputObjectType {
+                span: Span.zero(),
+                description: x.description.clone(),
+                name: x.name.clone(),
+                directives: strip_directives(x.directives.view_of()),
+                fields: strip_input_values(x.fields.view_of()),
+            }),
+        }),
+        .TypeExtension(te) => .TypeExtension(match te {
+            .Scalar(x) => .Scalar(ScalarTypeExtension {
+                span: Span.zero(),
+                name: x.name.clone(),
+                directives: strip_directives(x.directives.view_of()),
+            }),
+            .Object(x) => .Object(ObjectTypeExtension {
+                span: Span.zero(),
+                name: x.name.clone(),
+                implements_interfaces: x.implements_interfaces.clone(),
+                directives: strip_directives(x.directives.view_of()),
+                fields: strip_field_defs(x.fields.view_of()),
+            }),
+            .Interface(x) => .Interface(InterfaceTypeExtension {
+                span: Span.zero(),
+                name: x.name.clone(),
+                implements_interfaces: x.implements_interfaces.clone(),
+                directives: strip_directives(x.directives.view_of()),
+                fields: strip_field_defs(x.fields.view_of()),
+            }),
+            .Union(x) => .Union(UnionTypeExtension {
+                span: Span.zero(),
+                name: x.name.clone(),
+                directives: strip_directives(x.directives.view_of()),
+                types: x.types.clone(),
+            }),
+            .Enum(x) => .Enum(EnumTypeExtension {
+                span: Span.zero(),
+                name: x.name.clone(),
+                directives: strip_directives(x.directives.view_of()),
+                values: strip_enum_values(x.values.view_of()),
+            }),
+            .InputObject(x) => .InputObject(InputObjectTypeExtension {
+                span: Span.zero(),
+                name: x.name.clone(),
+                directives: strip_directives(x.directives.view_of()),
+                fields: strip_input_values(x.fields.view_of()),
+            }),
+        }),
+        .Directive(d) => .Directive(DirectiveDefinition {
+            span: Span.zero(),
+            description: d.description.clone(),
+            name: d.name.clone(),
+            arguments: strip_input_values(d.arguments.view_of()),
+            repeatable: d.repeatable,
+            locations: d.locations.clone(),
+        }),
+    }
+}
+
+/// Return a copy of `doc` with every `Span` replaced by `Span.zero()`.
+/// Useful for comparing AST equivalence across formatting/minification round-trips.
+pub fn Document.without_spans(doc: Document) -> Document {
+    let out: Vec<Definition> = Vec.with_capacity<Definition>(doc.definitions.len())
+    for def in doc.definitions {
+        out.push(strip_definition(def))
+    }
+    Document { definitions: move out }
+}
+
+/// True iff two documents have identical AST structure (ignoring source spans).
+pub fn Document.eq_ast(a: Document, b: Document) -> bool {
+    a.without_spans() == b.without_spans()
+}

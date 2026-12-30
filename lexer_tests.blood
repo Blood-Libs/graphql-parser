@@ -1,0 +1,220 @@
+/// Lexer, span, string escape, and BlockStringValue tests (GraphQL October 2021 Spec).
+namespace graphql_parser
+
+priv fn tok_texts(src: str) -> Vec<str> fails { ParseError } {
+    let toks: Vec<Token> = tokenize(src)?
+    let out: Vec<str> = Vec.with_capacity<str>(toks.len())
+    for t in toks {
+        out.push(src[t.span.start..t.span.end].clone())
+    }
+    out
+}
+
+priv fn tok_kinds(src: str) -> Vec<TokenKind> fails { ParseError } {
+    let toks: Vec<Token> = tokenize(src)?
+    let out: Vec<TokenKind> = Vec.with_capacity<TokenKind>(toks.len())
+    for t in toks {
+        out.push(t.kind)
+    }
+    out
+}
+
+priv fn assert_lex_err(src: str, want_kind: ParseErrorKind) {
+    let res: Result<Vec<Token>, ParseError> = try tokenize(src)
+    match res {
+        .Err(e) => assert e.kind == want_kind,
+        .Ok(_) => assert false,
+    }
+}
+
+test "lexer comments commas and UTF-8 BOM" {
+    assert tok_texts("# hello { world }")?.is_empty()
+    assert tok_texts("# x\n,,,")?.is_empty()
+    assert tok_texts(", ,,  ,,,  # x")?.is_empty()
+    assert tok_texts("\u{FEFF}a \u{FEFF} { b }")? == ["a", "{", "b", "}"]
+    let toks: Vec<Token> = tokenize("\u{FEFF}query")?
+    assert toks.len() == 1u64
+    assert toks[0u64].span.line == 1u64
+    assert toks[0u64].span.col == 1u64
+    assert toks[0u64].span.start == 3u64
+    assert toks[0u64].span.end == 8u64
+}
+
+test "lexer punctuators and names" {
+    let src: str = "! $ & ( ) ... : = @ [ ] { | } foo _bar Baz123"
+    assert tok_texts(src)? == [
+        "!", "$", "&", "(", ")", "...", ":", "=", "@", "[", "]", "{", "|", "}",
+        "foo", "_bar", "Baz123",
+    ]
+    assert tok_kinds(src)? == [
+        .Bang, .Dollar, .Amp, .LParen, .RParen, .Spread, .Colon, .Equals, .At,
+        .LBracket, .RBracket, .LBrace, .Pipe, .RBrace, .Name, .Name, .Name,
+    ]
+    assert_lex_err(".", .UnexpectedChar)
+    assert_lex_err("..", .UnexpectedChar)
+    assert_lex_err("a . b", .UnexpectedChar)
+    assert_lex_err("query foo { bar; }", .UnexpectedChar)
+}
+
+test "lexer query and fragment spread" {
+    assert tok_texts("query Query {\n  object { field }\n}")? == [
+        "query", "Query", "{", "object", "{", "field", "}", "}",
+    ]
+    assert tok_texts("a { ...b }")? == ["a", "{", "...", "b", "}"]
+}
+
+test "lexer integers valid and invalid" {
+    assert tok_texts("0")? == ["0"]
+    assert tok_texts("0,")? == ["0"]
+    assert tok_texts("0# x")? == ["0"]
+    assert tok_kinds("0")? == [.IntValue]
+    assert tok_texts("-0")? == ["-0"]
+    assert tok_kinds("-0")? == [.IntValue]
+    assert tok_texts("-1")? == ["-1"]
+    assert tok_kinds("-1")? == [.IntValue]
+    assert tok_texts("-132")? == ["-132"]
+    assert tok_kinds("-132")? == [.IntValue]
+    assert tok_texts("132")? == ["132"]
+    assert tok_kinds("132")? == [.IntValue]
+    assert tok_texts("a(x: 10) { b }")? == ["a", "(", "x", ":", "10", ")", "{", "b", "}"]
+    assert tok_kinds("a(x: 10) { b }")? == [
+        .Name, .LParen, .Name, .Colon, .IntValue, .RParen, .LBrace, .Name, .RBrace,
+    ]
+
+    assert_lex_err("01", .InvalidInt)
+    assert_lex_err("00001", .InvalidInt)
+    assert_lex_err("-", .InvalidInt)
+    assert_lex_err("-01", .InvalidInt)
+    assert_lex_err("-00001", .InvalidInt)
+    assert_lex_err("0bbc", .InvalidInt)
+    assert_lex_err("123_abc", .InvalidInt)
+}
+
+test "lexer floats valid and invalid (October 2021 spec)" {
+    let valid: Vec<str> = [
+        "0.0", "-0.0", "-1.0", "-1.023", "-132.0", "132.0",
+        "0e+0", "0.0e+0", "-0e+0", "-1e+0", "-132e+0", "132e+0",
+        "1.23e4", "0e0", "1e9", "1.5E-3", "42E0",
+    ]
+    for v in valid {
+        assert tok_texts(v)? == [v.clone()]
+        assert tok_kinds(v)? == [.FloatValue]
+    }
+    assert tok_texts("a(x: 10.0) { b }")? == ["a", "(", "x", ":", "10.0", ")", "{", "b", "}"]
+    assert tok_kinds("a(x: 10.0) { b }")? == [
+        .Name, .LParen, .Name, .Colon, .FloatValue, .RParen, .LBrace, .Name, .RBrace,
+    ]
+
+    assert_lex_err(".0", .UnexpectedChar)
+    assert_lex_err(".1", .UnexpectedChar)
+    assert_lex_err("01.0", .InvalidInt)
+    assert_lex_err("00001.0", .InvalidInt)
+    assert_lex_err("-.0", .InvalidInt)
+    assert_lex_err("-01.0", .InvalidInt)
+    assert_lex_err("-00001.0", .InvalidInt)
+    assert_lex_err("0bbc.0", .InvalidInt)
+    assert_lex_err("0.bbc", .InvalidFloat)
+    assert_lex_err("0.bbce0", .InvalidFloat)
+    assert_lex_err("1.2.3", .InvalidFloat)
+    assert_lex_err("1.0foo", .InvalidFloat)
+    assert_lex_err("1e", .InvalidFloat)
+    assert_lex_err("1e+", .InvalidFloat)
+    assert_lex_err("1.", .InvalidFloat)
+}
+
+test "lexer strings escapes and unicode" {
+    assert tok_texts("\"\"")? == ["\"\""]
+    assert tok_kinds("\"\"")? == [.StringValue]
+    assert tok_texts("\"hello\"")? == ["\"hello\""]
+    assert tok_texts("\"hello\\\\\"")? == ["\"hello\\\\\""]
+    assert tok_texts("\"hello\\\\\\\\\"")? == ["\"hello\\\\\\\\\""]
+    assert tok_texts("\"he\\\\llo\"")? == ["\"he\\\\llo\""]
+    assert tok_texts("\"my\\\"quote\"")? == ["\"my\\\"quote\""]
+
+    assert_lex_err("\"hello\\\"", .UnterminatedString)
+    assert_lex_err("\"hello\\\\\\\"", .UnterminatedString)
+    assert_lex_err("\"line1\nline2\"", .UnterminatedString)
+    assert_lex_err("\"line1\rline2\"", .UnterminatedString)
+    assert_lex_err("\"\\q\"", .InvalidEscape)
+    assert_lex_err("\"\\u12\"", .InvalidUnicodeEscape)
+    assert_lex_err("\"\\uZZZZ\"", .InvalidUnicodeEscape)
+    assert_lex_err("\"\\uD800\"", .InvalidUnicodeEscape)
+    assert_lex_err("\"\\uDC00\"", .InvalidUnicodeEscape)
+    assert_lex_err("\"\\uD800\\u0041\"", .InvalidUnicodeEscape)
+    assert_lex_err("\"\\u{}\"", .InvalidUnicodeEscape)
+    assert_lex_err("\"\\u{110000}\"", .InvalidUnicodeEscape)
+    assert_lex_err("\"\\u{D800}\"", .InvalidUnicodeEscape)
+
+    let sp: Span = Span.zero()
+    assert decode_string_literal("\"\\u0009\"", sp)? == "\t"
+    assert decode_string_literal("\"\\u000A\"", sp)? == "\n"
+    assert decode_string_literal("\"\\u000D\"", sp)? == "\r"
+    assert decode_string_literal("\"\\u0020\"", sp)? == " "
+    assert decode_string_literal("\"\\uFFFF\"", sp)? == "\u{FFFF}"
+    assert decode_string_literal("\"\\u0009 hello \\u000A there\"", sp)? == "\t hello \n there"
+    // Standard GraphQL escapes including spec-correct \b == U+0008 and \f == U+000C
+    assert decode_string_literal("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"", sp)? == "\"\\/\u{0008}\u{000C}\n\r\t"
+    // UTF-16 surrogate pair and variable-width \u{...}
+    assert decode_string_literal("\"\\uD83D\\uDE00\"", sp)? == "\u{1F600}"
+    assert decode_string_literal("\"\\u{1F600}\"", sp)? == "\u{1F600}"
+    assert decode_string_literal("\"\\u{41}\\u{00E9}\"", sp)? == "A\u{00E9}"
+}
+
+test "lexer block strings and official BlockStringValue algorithm" {
+    assert tok_texts("\"\"\"\"\"\"")? == ["\"\"\"\"\"\""]
+    assert tok_kinds("\"\"\"\"\"\"")? == [.BlockString]
+    assert tok_texts("\"\"\"hello\"\"\"")? == ["\"\"\"hello\"\"\""]
+    assert tok_texts("\"\"\"my \"quote\" \"\"\"")? == ["\"\"\"my \"quote\" \"\"\""]
+    assert tok_texts("\"\"\"\\\"\"\"quote\" \"\"\"")? == ["\"\"\"\\\"\"\"quote\" \"\"\""]
+    assert_lex_err("\"\"\"unterminated", .UnterminatedBlockString)
+
+    // Leading and trailing empty lines + common indent removal
+    let b1: str = "\"\"\"   \n\n  Hello,\n    World!\n\n  Yours,\n    GraphQL.\n\n\n\"\"\""
+    assert decode_block_string_literal(b1) == "Hello,\n  World!\n\nYours,\n  GraphQL."
+
+    // First line keeps its own spacing and is excluded from commonIndent
+    let b2: str = "\"\"\"Hello   \n\n  Hello,\n    World!\n\"\"\""
+    assert decode_block_string_literal(b2) == "Hello   \n\nHello,\n  World!"
+
+    // Escaped triple quote
+    let b3: str = "\"\"\"\\\"\"\"\"\"\""
+    assert decode_block_string_literal(b3) == "\"\"\""
+
+    // Empty / whitespace-only block strings
+    assert decode_block_string_literal("\"\"\"\"\"\"") == ""
+    assert decode_block_string_literal("\"\"\"   \n\t\n\"\"\"") == ""
+
+    // CRLF and CR line terminator normalization + tab indentation
+    let b4: str = "\"\"\"\r\n\t\tfoo\r\n\t\t  bar\r\t\"\"\""
+    assert decode_block_string_literal(b4) == "foo\n  bar"
+}
+
+test "lexer accurate spans across LF CRLF CR and multiline block strings" {
+    let src: str = "query\r\n  Foo {\n    \"\"\"\n    hi\n    \"\"\"\n    bar\r  }"
+    let toks: Vec<Token> = tokenize(src)?
+    assert toks.len() == 6u64
+    // query at 1:1
+    assert toks[0u64].span.line == 1u64 && toks[0u64].span.col == 1u64
+    // Foo at 2:3
+    assert toks[1u64].span.line == 2u64 && toks[1u64].span.col == 3u64
+    // { at 2:7
+    assert toks[2u64].span.line == 2u64 && toks[2u64].span.col == 7u64
+    // block string starts at 3:5
+    assert toks[3u64].span.line == 3u64 && toks[3u64].span.col == 5u64
+    // bar at 6:5
+    assert toks[4u64].span.line == 6u64 && toks[4u64].span.col == 5u64
+    // } at 7:3
+    assert toks[5u64].span.line == 7u64 && toks[5u64].span.col == 3u64
+}
+
+test "lexer enforces max_tokens DoS limit" {
+    let lex: Lexer = Lexer.with_max_tokens("query { a b c d }", 3u64)
+    let _ = lex.next_token()?
+    let _ = lex.next_token()?
+    let _ = lex.next_token()?
+    let res: Result<Token, ParseError> = try lex.next_token()
+    match res {
+        .Err(e) => assert e.kind is .TokenLimitExceeded,
+        .Ok(_) => assert false,
+    }
+}

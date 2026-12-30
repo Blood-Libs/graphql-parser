@@ -1,0 +1,1312 @@
+/// Canonical pretty-printer and compact minifier for GraphQL documents,
+/// built on `std.text.Builder` with lossless round-trip guarantees.
+namespace graphql_parser
+
+// ---------------------------------------------------------------------------
+// Formatting Style Configuration
+// ---------------------------------------------------------------------------
+
+/// Configuration controlling canonical GraphQL pretty-printing.
+@derive(Copy, Eq, Show)
+pub struct FormatStyle {
+    /// Spaces per indentation level (default: `2`).
+    pub indent: u64 = 2u64,
+    /// When `true`, place arguments, list elements, and object fields on separate indented lines.
+    pub multiline_arguments: bool = false,
+    /// When `true`, emit input object literal fields sorted lexicographically by name.
+    pub sort_object_fields: bool = false,
+}
+
+/// Default formatting style (`indent: 2`, single-line arguments, source field order).
+@inline
+pub fn FormatStyle.default() -> FormatStyle {
+    FormatStyle { indent: 2u64, multiline_arguments: false, sort_object_fields: false }
+}
+
+// ---------------------------------------------------------------------------
+// Shared String & Float Escaping Helpers
+// ---------------------------------------------------------------------------
+
+/// True iff `s` can be formatted as a multiline `"""..."""` block string AND round-trip
+/// byte-for-byte identically through GraphQL's `BlockStringValue` algorithm.
+priv fn can_format_as_block_string(s: str) -> bool {
+    let b: [u8] = s
+    let n: u64 = b.len()
+    let has_nl: bool = false
+    for i in 0u64..n {
+        let c: u8 = b[i]
+        if c == '\n' {
+            has_nl = true
+        } else if c == '\r' || c == 0x7Fu8 || (c < 0x20u8 && c != '\t') {
+            return false
+        }
+    }
+    if !has_nl {
+        return false
+    }
+    // Check lines: first line and last line must not be whitespace-only, and at least one
+    // non-blank line must start with a non-whitespace byte so commonIndent equals formatter indent.
+    let line_start: u64 = 0u64
+    let line_idx: u64 = 0u64
+    let has_zero_indent_line: bool = false
+    let last_non_blank: bool = false
+    let i: u64 = 0u64
+    while i <= n {
+        if i == n || b[i] == '\n' {
+            let ws: u64 = 0u64
+            let j: u64 = line_start
+            while j < i && (b[j] == ' ' || b[j] == '\t') {
+                ws += 1u64
+                j += 1u64
+            }
+            let len: u64 = i - line_start
+            let non_blank: bool = ws < len
+            if line_idx == 0u64 && !non_blank {
+                return false
+            }
+            if non_blank && ws == 0u64 {
+                has_zero_indent_line = true
+            }
+            last_non_blank = non_blank
+            line_idx += 1u64
+            line_start = i + 1u64
+        }
+        i += 1u64
+    }
+    last_non_blank && has_zero_indent_line
+}
+
+/// Write a single-line GraphQL `"..."` string literal escaping control bytes, quotes, and backslashes.
+priv fn write_single_line_string(mut out: std.text.Builder, s: str) {
+    out.push_byte('"')
+    let b: [u8] = s
+    let n: u64 = b.len()
+    let chunk: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = b[i]
+        if c == '"' || c == '\\' || c < 0x20u8 || c == 0x7Fu8 {
+            if i > chunk {
+                out.push_str_range(s, chunk, i - chunk)
+            }
+            if c == '"' {
+                out.push_str("\\\"")
+            } else if c == '\\' {
+                out.push_str("\\\\")
+            } else if c == 0x08u8 {
+                out.push_str("\\b")
+            } else if c == 0x0Cu8 {
+                out.push_str("\\f")
+            } else if c == '\n' {
+                out.push_str("\\n")
+            } else if c == '\r' {
+                out.push_str("\\r")
+            } else if c == '\t' {
+                out.push_str("\\t")
+            } else {
+                out.push_str("\\u")
+                out.push_hex(c.to_u64(), 4u64, .Upper)
+            }
+            i += 1u64
+            chunk = i
+        } else {
+            i += 1u64
+        }
+    }
+    if n > chunk {
+        out.push_str_range(s, chunk, n - chunk)
+    }
+    out.push_byte('"')
+}
+
+/// Write one line inside a `"""..."""` block string, escaping any `"""` as `\"""`.
+priv fn write_block_string_line(mut out: std.text.Builder, s: str, start: u64, end: u64) {
+    let b: [u8] = s
+    let chunk: u64 = start
+    let i: u64 = start
+    while i < end {
+        if b[i] == '"' && i + 2u64 < end && b[i + 1u64] == '"' && b[i + 2u64] == '"' {
+            if i > chunk {
+                out.push_str_range(s, chunk, i - chunk)
+            }
+            out.push_str("\\\"\"\"")
+            i += 3u64
+            chunk = i
+        } else {
+            i += 1u64
+        }
+    }
+    if end > chunk {
+        out.push_str_range(s, chunk, end - chunk)
+    }
+}
+
+/// Format an `f64` as a valid GraphQL `FloatValue` guaranteed to contain `.` or `e`/`E`
+/// so re-parsing always recovers `Value.Float`.
+priv fn push_graphql_float(mut out: std.text.Builder, x: f64) {
+    let tmp: str = ""
+    std.text.push_f64_shortest(mut tmp, x)
+    let has_marker: bool = false
+    let b: [u8] = tmp
+    for i in 0u64..b.len() {
+        if b[i] == '.' || b[i] == 'e' || b[i] == 'E' {
+            has_marker = true
+            break
+        }
+    }
+    out.push_str(tmp)
+    if !has_marker {
+        out.push_str(".0")
+    }
+}
+
+/// Return field indices of `fields`, sorted by `name` iff `sort_fields` is `true`.
+priv fn ordered_object_field_indices(fields: [ObjectField], sort_fields: bool) -> Vec<u64> {
+    let n: u64 = fields.len()
+    let idxs: Vec<u64> = Vec.with_capacity<u64>(n)
+    for i in 0u64..n {
+        idxs.push(i)
+    }
+    if sort_fields && n > 1u64 {
+        // Insertion sort keeps equal-key order stable and avoids cloning field strings.
+        for i in 1u64..n {
+            let key_idx: u64 = idxs[i]
+            let j: u64 = i
+            while j > 0u64 && fields[idxs[j - 1u64]].name.cmp(fields[key_idx].name) is .Greater {
+                idxs[j] = idxs[j - 1u64]
+                j -= 1u64
+            }
+            idxs[j] = key_idx
+        }
+    }
+    idxs
+}
+
+// ---------------------------------------------------------------------------
+// Pretty Formatter
+// ---------------------------------------------------------------------------
+
+priv struct Formatter {
+    out: std.text.Builder,
+    style: FormatStyle,
+    indent: u64,
+}
+
+priv fn Formatter.new(style: FormatStyle, capacity: u64) -> Formatter {
+    Formatter {
+        out: std.text.Builder.with_capacity(capacity),
+        style,
+        indent: 0u64,
+    }
+}
+
+@inline
+priv fn Formatter.write_indent(mut f: Formatter) {
+    for _ in 0u64..f.indent {
+        f.out.push_byte(' ')
+    }
+}
+
+@inline
+priv fn Formatter.endline(mut f: Formatter) {
+    f.out.push_byte('\n')
+}
+
+@inline
+priv fn Formatter.inc_indent(mut f: Formatter) {
+    f.indent += f.style.indent
+}
+
+@inline
+priv fn Formatter.dec_indent(mut f: Formatter) {
+    if f.indent >= f.style.indent {
+        f.indent -= f.style.indent
+    } else {
+        f.indent = 0u64
+    }
+}
+
+@inline
+priv fn Formatter.margin(mut f: Formatter) {
+    if !f.out.is_empty() {
+        f.out.push_byte('\n')
+    }
+}
+
+@inline
+priv fn Formatter.start_block(mut f: Formatter) {
+    f.out.push_byte('{')
+    f.endline()
+    f.inc_indent()
+}
+
+@inline
+priv fn Formatter.end_block(mut f: Formatter) {
+    f.dec_indent()
+    f.write_indent()
+    f.out.push_byte('}')
+    f.endline()
+}
+
+priv fn Formatter.start_arg_block(mut f: Formatter, open: u8) requires open < 128u8 {
+    f.out.push_byte(open)
+    if f.style.multiline_arguments {
+        f.inc_indent()
+    }
+}
+
+priv fn Formatter.end_arg_block(mut f: Formatter, close: u8) requires close < 128u8 {
+    if f.style.multiline_arguments {
+        f.endline()
+        f.dec_indent()
+        f.write_indent()
+    }
+    f.out.push_byte(close)
+}
+
+priv fn Formatter.start_arg(mut f: Formatter) {
+    if f.style.multiline_arguments {
+        f.endline()
+        f.write_indent()
+    }
+}
+
+priv fn Formatter.sep_arg(mut f: Formatter) {
+    f.out.push_byte(',')
+    if !f.style.multiline_arguments {
+        f.out.push_byte(' ')
+    }
+}
+
+priv fn Formatter.write_string(mut f: Formatter, s: str) {
+    if !can_format_as_block_string(s) {
+        write_single_line_string(mut f.out, s)
+        return
+    }
+    f.out.push_str("\"\"\"")
+    f.endline()
+    f.inc_indent()
+    let b: [u8] = s
+    let n: u64 = b.len()
+    let line_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        if i == n || b[i] == '\n' {
+            if i > line_start {
+                f.write_indent()
+                write_block_string_line(mut f.out, s, line_start, i)
+            }
+            f.endline()
+            line_start = i + 1u64
+        }
+        i += 1u64
+    }
+    f.dec_indent()
+    f.write_indent()
+    f.out.push_str("\"\"\"")
+}
+
+priv fn Formatter.write_description(mut f: Formatter, desc: Option<str>) {
+    if desc is .Some(d) {
+        f.write_indent()
+        f.write_string(d)
+        f.endline()
+    }
+}
+
+priv fn Formatter.write_type_ref(mut f: Formatter, ty: TypeRef) {
+    match ty {
+        .Named(name) => f.out.push_str(name),
+        .List(inner) => {
+            f.out.push_byte('[')
+            f.write_type_ref(inner.get())
+            f.out.push_byte(']')
+        }
+        .NonNull(inner) => {
+            f.write_type_ref(inner.get())
+            f.out.push_byte('!')
+        }
+    }
+}
+
+priv fn Formatter.write_value(mut f: Formatter, val: Value) {
+    match val {
+        .Variable(name) => {
+            f.out.push_byte('$')
+            f.out.push_str(name)
+        }
+        .Int(n) => f.out.push_i64(n),
+        .Float(x) => push_graphql_float(mut f.out, x),
+        .String(s) => f.write_string(s),
+        .Boolean(v) => f.out.push_bool(v),
+        .Null => f.out.push_str("null"),
+        .Enum(name) => f.out.push_str(name),
+        .List(items) => {
+            if items.is_empty() {
+                f.out.push_str("[]")
+                return
+            }
+            f.start_arg_block('[')
+            for i in 0u64..items.len() {
+                if i > 0u64 {
+                    f.sep_arg()
+                }
+                f.start_arg()
+                f.write_value(items[i])
+            }
+            f.end_arg_block(']')
+        }
+        .Object(fields) => {
+            if fields.is_empty() {
+                f.out.push_str("{}")
+                return
+            }
+            let idxs: Vec<u64> = ordered_object_field_indices(fields.view_of(), f.style.sort_object_fields)
+            f.start_arg_block('{')
+            for i in 0u64..idxs.len() {
+                if i > 0u64 {
+                    f.sep_arg()
+                }
+                f.start_arg()
+                let fld: view ObjectField = fields[idxs[i]]
+                f.out.push_str(fld.name)
+                f.out.push_str(": ")
+                f.write_value(fld.value)
+            }
+            f.end_arg_block('}')
+        }
+    }
+}
+
+priv fn Formatter.write_arguments(mut f: Formatter, args: [Argument]) {
+    if args.is_empty() {
+        return
+    }
+    f.start_arg_block('(')
+    for i in 0u64..args.len() {
+        if i > 0u64 {
+            f.sep_arg()
+        }
+        f.start_arg()
+        f.out.push_str(args[i].name)
+        f.out.push_str(": ")
+        f.write_value(args[i].value)
+    }
+    f.end_arg_block(')')
+}
+
+priv fn Formatter.write_directives(mut f: Formatter, dirs: [Directive]) {
+    for d in dirs {
+        f.out.push_str(" @")
+        f.out.push_str(d.name)
+        f.write_arguments(d.arguments.view_of())
+    }
+}
+
+priv fn Formatter.write_selection(mut f: Formatter, sel: Selection) {
+    match sel {
+        .Field(fld) => {
+            f.write_indent()
+            if fld.alias is .Some(al) {
+                f.out.push_str(al)
+                f.out.push_str(": ")
+            }
+            f.out.push_str(fld.name)
+            f.write_arguments(fld.arguments.view_of())
+            f.write_directives(fld.directives.view_of())
+            if fld.selection_set is .Some(ss) {
+                f.out.push_byte(' ')
+                f.start_block()
+                for item in ss.items {
+                    f.write_selection(item)
+                }
+                f.end_block()
+            } else {
+                f.endline()
+            }
+        }
+        .FragmentSpread(fs) => {
+            f.write_indent()
+            f.out.push_str("...")
+            f.out.push_str(fs.fragment_name)
+            f.write_directives(fs.directives.view_of())
+            f.endline()
+        }
+        .InlineFragment(inf) => {
+            f.write_indent()
+            f.out.push_str("...")
+            if inf.type_condition is .Some(tc) {
+                f.out.push_str(" on ")
+                f.out.push_str(tc)
+            }
+            f.write_directives(inf.directives.view_of())
+            f.out.push_byte(' ')
+            f.start_block()
+            for item in inf.selection_set.items {
+                f.write_selection(item)
+            }
+            f.end_block()
+        }
+    }
+}
+
+priv fn Formatter.write_operation(mut f: Formatter, op: OperationDefinition) {
+    f.margin()
+    f.write_indent()
+    if op.shorthand && op.kind is .Query && op.name is .None
+        && op.variable_definitions.is_empty() && op.directives.is_empty()
+    {
+        f.start_block()
+        for item in op.selection_set.items {
+            f.write_selection(item)
+        }
+        f.end_block()
+        return
+    }
+    f.out.push_str(op.kind.as_str())
+    if op.name is .Some(name) {
+        f.out.push_byte(' ')
+        f.out.push_str(name)
+    }
+    if !op.variable_definitions.is_empty() {
+        f.out.push_byte('(')
+        for i in 0u64..op.variable_definitions.len() {
+            if i > 0u64 {
+                f.out.push_str(", ")
+            }
+            let vd: view VariableDefinition = op.variable_definitions[i]
+            f.out.push_byte('$')
+            f.out.push_str(vd.name)
+            f.out.push_str(": ")
+            f.write_type_ref(vd.var_type)
+            if vd.default_value is .Some(dv) {
+                f.out.push_str(" = ")
+                f.write_value(dv)
+            }
+            f.write_directives(vd.directives.view_of())
+        }
+        f.out.push_byte(')')
+    }
+    f.write_directives(op.directives.view_of())
+    f.out.push_byte(' ')
+    f.start_block()
+    for item in op.selection_set.items {
+        f.write_selection(item)
+    }
+    f.end_block()
+}
+
+priv fn Formatter.write_fragment(mut f: Formatter, fr: FragmentDefinition) {
+    f.margin()
+    f.write_indent()
+    f.out.push_str("fragment ")
+    f.out.push_str(fr.name)
+    f.out.push_str(" on ")
+    f.out.push_str(fr.type_condition)
+    f.write_directives(fr.directives.view_of())
+    f.out.push_byte(' ')
+    f.start_block()
+    for item in fr.selection_set.items {
+        f.write_selection(item)
+    }
+    f.end_block()
+}
+
+priv fn Formatter.write_implements(mut f: Formatter, ifaces: [str]) {
+    if ifaces.is_empty() {
+        return
+    }
+    f.out.push_str(" implements ")
+    for i in 0u64..ifaces.len() {
+        if i > 0u64 {
+            f.out.push_str(" & ")
+        }
+        f.out.push_str(ifaces[i])
+    }
+}
+
+priv fn Formatter.write_input_value_inline(mut f: Formatter, iv: InputValueDefinition) {
+    if iv.description is .Some(d) {
+        f.write_string(d)
+        f.out.push_byte(' ')
+    }
+    f.out.push_str(iv.name)
+    f.out.push_str(": ")
+    f.write_type_ref(iv.value_type)
+    if iv.default_value is .Some(dv) {
+        f.out.push_str(" = ")
+        f.write_value(dv)
+    }
+    f.write_directives(iv.directives.view_of())
+}
+
+priv fn Formatter.write_arguments_def(mut f: Formatter, args: [InputValueDefinition]) {
+    if args.is_empty() {
+        return
+    }
+    f.out.push_byte('(')
+    for i in 0u64..args.len() {
+        if i > 0u64 {
+            f.out.push_str(", ")
+        }
+        f.write_input_value_inline(args[i])
+    }
+    f.out.push_byte(')')
+}
+
+priv fn Formatter.write_field_defs(mut f: Formatter, fields: [FieldDefinition]) {
+    if fields.is_empty() {
+        f.endline()
+        return
+    }
+    f.out.push_byte(' ')
+    f.start_block()
+    for fld in fields {
+        f.write_description(fld.description)
+        f.write_indent()
+        f.out.push_str(fld.name)
+        f.write_arguments_def(fld.arguments.view_of())
+        f.out.push_str(": ")
+        f.write_type_ref(fld.field_type)
+        f.write_directives(fld.directives.view_of())
+        f.endline()
+    }
+    f.end_block()
+}
+
+priv fn Formatter.write_input_field_defs(mut f: Formatter, fields: [InputValueDefinition]) {
+    if fields.is_empty() {
+        f.endline()
+        return
+    }
+    f.out.push_byte(' ')
+    f.start_block()
+    for fld in fields {
+        f.write_indent()
+        f.write_input_value_inline(fld)
+        f.endline()
+    }
+    f.end_block()
+}
+
+priv fn Formatter.write_enum_values(mut f: Formatter, vals: [EnumValueDefinition]) {
+    if vals.is_empty() {
+        f.endline()
+        return
+    }
+    f.out.push_byte(' ')
+    f.start_block()
+    for v in vals {
+        f.write_indent()
+        if v.description is .Some(d) {
+            f.write_string(d)
+            f.out.push_byte(' ')
+        }
+        f.out.push_str(v.name)
+        f.write_directives(v.directives.view_of())
+        f.endline()
+    }
+    f.end_block()
+}
+
+priv fn Formatter.write_union_members(mut f: Formatter, types: [str]) {
+    if types.is_empty() {
+        return
+    }
+    f.out.push_str(" = ")
+    for i in 0u64..types.len() {
+        if i > 0u64 {
+            f.out.push_str(" | ")
+        }
+        f.out.push_str(types[i])
+    }
+}
+
+priv fn Formatter.write_root_ops(mut f: Formatter, q: Option<str>, m: Option<str>, s: Option<str>) {
+    f.out.push_byte(' ')
+    f.start_block()
+    if q is .Some(name) {
+        f.write_indent()
+        f.out.push_str("query: ")
+        f.out.push_str(name)
+        f.endline()
+    }
+    if m is .Some(name) {
+        f.write_indent()
+        f.out.push_str("mutation: ")
+        f.out.push_str(name)
+        f.endline()
+    }
+    if s is .Some(name) {
+        f.write_indent()
+        f.out.push_str("subscription: ")
+        f.out.push_str(name)
+        f.endline()
+    }
+    f.end_block()
+}
+
+priv fn Formatter.write_definition(mut f: Formatter, def: Definition) {
+    match def {
+        .Operation(op) => f.write_operation(op),
+        .Fragment(fr) => f.write_fragment(fr),
+        .Schema(s) => {
+            f.margin()
+            f.write_description(s.description)
+            f.write_indent()
+            f.out.push_str("schema")
+            f.write_directives(s.directives.view_of())
+            f.write_root_ops(s.query, s.mutation, s.subscription)
+        }
+        .SchemaExtension(se) => {
+            f.margin()
+            f.write_indent()
+            f.out.push_str("extend schema")
+            f.write_directives(se.directives.view_of())
+            if se.query is .Some(_) || se.mutation is .Some(_) || se.subscription is .Some(_) {
+                f.write_root_ops(se.query, se.mutation, se.subscription)
+            } else {
+                f.endline()
+            }
+        }
+        .Type(td) => {
+            f.margin()
+            match td {
+                .Scalar(x) => {
+                    f.write_description(x.description)
+                    f.write_indent()
+                    f.out.push_str("scalar ")
+                    f.out.push_str(x.name)
+                    f.write_directives(x.directives.view_of())
+                    f.endline()
+                }
+                .Object(x) => {
+                    f.write_description(x.description)
+                    f.write_indent()
+                    f.out.push_str("type ")
+                    f.out.push_str(x.name)
+                    f.write_implements(x.implements_interfaces.view_of())
+                    f.write_directives(x.directives.view_of())
+                    f.write_field_defs(x.fields.view_of())
+                }
+                .Interface(x) => {
+                    f.write_description(x.description)
+                    f.write_indent()
+                    f.out.push_str("interface ")
+                    f.out.push_str(x.name)
+                    f.write_implements(x.implements_interfaces.view_of())
+                    f.write_directives(x.directives.view_of())
+                    f.write_field_defs(x.fields.view_of())
+                }
+                .Union(x) => {
+                    f.write_description(x.description)
+                    f.write_indent()
+                    f.out.push_str("union ")
+                    f.out.push_str(x.name)
+                    f.write_directives(x.directives.view_of())
+                    f.write_union_members(x.types.view_of())
+                    f.endline()
+                }
+                .Enum(x) => {
+                    f.write_description(x.description)
+                    f.write_indent()
+                    f.out.push_str("enum ")
+                    f.out.push_str(x.name)
+                    f.write_directives(x.directives.view_of())
+                    f.write_enum_values(x.values.view_of())
+                }
+                .InputObject(x) => {
+                    f.write_description(x.description)
+                    f.write_indent()
+                    f.out.push_str("input ")
+                    f.out.push_str(x.name)
+                    f.write_directives(x.directives.view_of())
+                    f.write_input_field_defs(x.fields.view_of())
+                }
+            }
+        }
+        .TypeExtension(te) => {
+            f.margin()
+            match te {
+                .Scalar(x) => {
+                    f.write_indent()
+                    f.out.push_str("extend scalar ")
+                    f.out.push_str(x.name)
+                    f.write_directives(x.directives.view_of())
+                    f.endline()
+                }
+                .Object(x) => {
+                    f.write_indent()
+                    f.out.push_str("extend type ")
+                    f.out.push_str(x.name)
+                    f.write_implements(x.implements_interfaces.view_of())
+                    f.write_directives(x.directives.view_of())
+                    f.write_field_defs(x.fields.view_of())
+                }
+                .Interface(x) => {
+                    f.write_indent()
+                    f.out.push_str("extend interface ")
+                    f.out.push_str(x.name)
+                    f.write_implements(x.implements_interfaces.view_of())
+                    f.write_directives(x.directives.view_of())
+                    f.write_field_defs(x.fields.view_of())
+                }
+                .Union(x) => {
+                    f.write_indent()
+                    f.out.push_str("extend union ")
+                    f.out.push_str(x.name)
+                    f.write_directives(x.directives.view_of())
+                    f.write_union_members(x.types.view_of())
+                    f.endline()
+                }
+                .Enum(x) => {
+                    f.write_indent()
+                    f.out.push_str("extend enum ")
+                    f.out.push_str(x.name)
+                    f.write_directives(x.directives.view_of())
+                    f.write_enum_values(x.values.view_of())
+                }
+                .InputObject(x) => {
+                    f.write_indent()
+                    f.out.push_str("extend input ")
+                    f.out.push_str(x.name)
+                    f.write_directives(x.directives.view_of())
+                    f.write_input_field_defs(x.fields.view_of())
+                }
+            }
+        }
+        .Directive(d) => {
+            f.margin()
+            f.write_description(d.description)
+            f.write_indent()
+            f.out.push_str("directive @")
+            f.out.push_str(d.name)
+            f.write_arguments_def(d.arguments.view_of())
+            if d.repeatable {
+                f.out.push_str(" repeatable")
+            }
+            if !d.locations.is_empty() {
+                f.out.push_str(" on ")
+                for i in 0u64..d.locations.len() {
+                    if i > 0u64 {
+                        f.out.push_str(" | ")
+                    }
+                    f.out.push_str(d.locations[i].as_str())
+                }
+            }
+            f.endline()
+        }
+    }
+}
+
+/// Format a GraphQL `Document` with default canonical style (`indent: 2`).
+pub fn format_document(doc: Document) -> str {
+    format_document_with(doc, FormatStyle.default())
+}
+
+/// Format a GraphQL `Document` using explicit `FormatStyle` options.
+pub fn format_document_with(doc: Document, style: FormatStyle) -> str {
+    let cap: u64 = (doc.definitions.len() * 64u64) + 128u64
+    let f: Formatter = Formatter.new(style, cap)
+    for def in doc.definitions {
+        f.write_definition(def)
+    }
+    f.out.finish()
+}
+
+/// Convenience method to format a `Document` with default style.
+pub fn Document.format(doc: Document) -> str {
+    format_document(doc)
+}
+
+/// Convenience method to format a `Document` with a custom `FormatStyle`.
+pub fn Document.format_with(doc: Document, style: FormatStyle) -> str {
+    format_document_with(doc, style)
+}
+
+// ---------------------------------------------------------------------------
+// Compact Safe Minifier (AST-Driven & Token-Stream-Driven)
+// ---------------------------------------------------------------------------
+
+priv struct Minifier {
+    out: std.text.Builder,
+    prev_non_punct: bool,
+}
+
+priv fn Minifier.new(capacity: u64) -> Minifier {
+    Minifier {
+        out: std.text.Builder.with_capacity(capacity),
+        prev_non_punct: false,
+    }
+}
+
+@inline
+priv fn Minifier.punct_byte(mut m: Minifier, b: u8) requires b < 128u8 {
+    m.out.push_byte(b)
+    m.prev_non_punct = false
+}
+
+@inline
+priv fn Minifier.punct(mut m: Minifier, s: str) {
+    m.out.push_str(s)
+    m.prev_non_punct = false
+}
+
+@inline
+priv fn Minifier.word(mut m: Minifier, s: str) {
+    if m.prev_non_punct {
+        m.out.push_byte(' ')
+    }
+    m.out.push_str(s)
+    m.prev_non_punct = true
+}
+
+@inline
+priv fn Minifier.int(mut m: Minifier, n: i64) {
+    if m.prev_non_punct {
+        m.out.push_byte(' ')
+    }
+    m.out.push_i64(n)
+    m.prev_non_punct = true
+}
+
+@inline
+priv fn Minifier.float(mut m: Minifier, x: f64) {
+    if m.prev_non_punct {
+        m.out.push_byte(' ')
+    }
+    push_graphql_float(mut m.out, x)
+    m.prev_non_punct = true
+}
+
+@inline
+priv fn Minifier.string(mut m: Minifier, s: str) {
+    if m.prev_non_punct {
+        m.out.push_byte(' ')
+    }
+    write_single_line_string(mut m.out, s)
+    m.prev_non_punct = true
+}
+
+priv fn Minifier.write_type_ref(mut m: Minifier, ty: TypeRef) {
+    match ty {
+        .Named(name) => m.word(name),
+        .List(inner) => {
+            m.punct_byte('[')
+            m.write_type_ref(inner.get())
+            m.punct_byte(']')
+        }
+        .NonNull(inner) => {
+            m.write_type_ref(inner.get())
+            m.punct_byte('!')
+        }
+    }
+}
+
+priv fn Minifier.write_value(mut m: Minifier, val: Value) {
+    match val {
+        .Variable(name) => {
+            m.punct_byte('$')
+            m.word(name)
+        }
+        .Int(n) => m.int(n),
+        .Float(x) => m.float(x),
+        .String(s) => m.string(s),
+        .Boolean(v) => m.word(if v { "true" } else { "false" }),
+        .Null => m.word("null"),
+        .Enum(name) => m.word(name),
+        .List(items) => {
+            m.punct_byte('[')
+            for item in items {
+                m.write_value(item)
+            }
+            m.punct_byte(']')
+        }
+        .Object(fields) => {
+            m.punct_byte('{')
+            for fld in fields {
+                m.word(fld.name)
+                m.punct_byte(':')
+                m.write_value(fld.value)
+            }
+            m.punct_byte('}')
+        }
+    }
+}
+
+priv fn Minifier.write_arguments(mut m: Minifier, args: [Argument]) {
+    if args.is_empty() {
+        return
+    }
+    m.punct_byte('(')
+    for arg in args {
+        m.word(arg.name)
+        m.punct_byte(':')
+        m.write_value(arg.value)
+    }
+    m.punct_byte(')')
+}
+
+priv fn Minifier.write_directives(mut m: Minifier, dirs: [Directive]) {
+    for d in dirs {
+        m.punct_byte('@')
+        m.word(d.name)
+        m.write_arguments(d.arguments.view_of())
+    }
+}
+
+priv fn Minifier.write_selection_set(mut m: Minifier, ss: SelectionSet) {
+    m.punct_byte('{')
+    for sel in ss.items {
+        match sel {
+            .Field(fld) => {
+                if fld.alias is .Some(al) {
+                    m.word(al)
+                    m.punct_byte(':')
+                }
+                m.word(fld.name)
+                m.write_arguments(fld.arguments.view_of())
+                m.write_directives(fld.directives.view_of())
+                if fld.selection_set is .Some(sub) {
+                    m.write_selection_set(sub)
+                }
+            }
+            .FragmentSpread(fs) => {
+                m.punct("...")
+                m.word(fs.fragment_name)
+                m.write_directives(fs.directives.view_of())
+            }
+            .InlineFragment(inf) => {
+                m.punct("...")
+                if inf.type_condition is .Some(tc) {
+                    m.word("on")
+                    m.word(tc)
+                }
+                m.write_directives(inf.directives.view_of())
+                m.write_selection_set(inf.selection_set)
+            }
+        }
+    }
+    m.punct_byte('}')
+}
+
+priv fn Minifier.write_input_value(mut m: Minifier, iv: InputValueDefinition) {
+    if iv.description is .Some(d) {
+        m.string(d)
+    }
+    m.word(iv.name)
+    m.punct_byte(':')
+    m.write_type_ref(iv.value_type)
+    if iv.default_value is .Some(dv) {
+        m.punct_byte('=')
+        m.write_value(dv)
+    }
+    m.write_directives(iv.directives.view_of())
+}
+
+priv fn Minifier.write_arguments_def(mut m: Minifier, args: [InputValueDefinition]) {
+    if args.is_empty() {
+        return
+    }
+    m.punct_byte('(')
+    for arg in args {
+        m.write_input_value(arg)
+    }
+    m.punct_byte(')')
+}
+
+priv fn Minifier.write_implements(mut m: Minifier, ifaces: [str]) {
+    if ifaces.is_empty() {
+        return
+    }
+    m.word("implements")
+    for i in 0u64..ifaces.len() {
+        if i > 0u64 {
+            m.punct_byte('&')
+        }
+        m.word(ifaces[i])
+    }
+}
+
+priv fn Minifier.write_field_defs(mut m: Minifier, fields: [FieldDefinition]) {
+    if fields.is_empty() {
+        return
+    }
+    m.punct_byte('{')
+    for fld in fields {
+        if fld.description is .Some(d) {
+            m.string(d)
+        }
+        m.word(fld.name)
+        m.write_arguments_def(fld.arguments.view_of())
+        m.punct_byte(':')
+        m.write_type_ref(fld.field_type)
+        m.write_directives(fld.directives.view_of())
+    }
+    m.punct_byte('}')
+}
+
+priv fn Minifier.write_input_field_defs(mut m: Minifier, fields: [InputValueDefinition]) {
+    if fields.is_empty() {
+        return
+    }
+    m.punct_byte('{')
+    for fld in fields {
+        m.write_input_value(fld)
+    }
+    m.punct_byte('}')
+}
+
+priv fn Minifier.write_enum_values(mut m: Minifier, vals: [EnumValueDefinition]) {
+    if vals.is_empty() {
+        return
+    }
+    m.punct_byte('{')
+    for v in vals {
+        if v.description is .Some(d) {
+            m.string(d)
+        }
+        m.word(v.name)
+        m.write_directives(v.directives.view_of())
+    }
+    m.punct_byte('}')
+}
+
+priv fn Minifier.write_union_members(mut m: Minifier, types: [str]) {
+    if types.is_empty() {
+        return
+    }
+    m.punct_byte('=')
+    for i in 0u64..types.len() {
+        if i > 0u64 {
+            m.punct_byte('|')
+        }
+        m.word(types[i])
+    }
+}
+
+priv fn Minifier.write_root_ops(mut m: Minifier, q: Option<str>, mu: Option<str>, s: Option<str>) {
+    m.punct_byte('{')
+    if q is .Some(name) {
+        m.word("query")
+        m.punct_byte(':')
+        m.word(name)
+    }
+    if mu is .Some(name) {
+        m.word("mutation")
+        m.punct_byte(':')
+        m.word(name)
+    }
+    if s is .Some(name) {
+        m.word("subscription")
+        m.punct_byte(':')
+        m.word(name)
+    }
+    m.punct_byte('}')
+}
+
+priv fn Minifier.write_definition(mut m: Minifier, def: Definition) {
+    match def {
+        .Operation(op) => {
+            if !(op.shorthand && op.kind is .Query && op.name is .None
+                && op.variable_definitions.is_empty() && op.directives.is_empty())
+            {
+                m.word(op.kind.as_str())
+                if op.name is .Some(name) {
+                    m.word(name)
+                }
+                if !op.variable_definitions.is_empty() {
+                    m.punct_byte('(')
+                    for vd in op.variable_definitions {
+                        m.punct_byte('$')
+                        m.word(vd.name)
+                        m.punct_byte(':')
+                        m.write_type_ref(vd.var_type)
+                        if vd.default_value is .Some(dv) {
+                            m.punct_byte('=')
+                            m.write_value(dv)
+                        }
+                        m.write_directives(vd.directives.view_of())
+                    }
+                    m.punct_byte(')')
+                }
+                m.write_directives(op.directives.view_of())
+            }
+            m.write_selection_set(op.selection_set)
+        }
+        .Fragment(fr) => {
+            m.word("fragment")
+            m.word(fr.name)
+            m.word("on")
+            m.word(fr.type_condition)
+            m.write_directives(fr.directives.view_of())
+            m.write_selection_set(fr.selection_set)
+        }
+        .Schema(s) => {
+            if s.description is .Some(d) { m.string(d) }
+            m.word("schema")
+            m.write_directives(s.directives.view_of())
+            m.write_root_ops(s.query, s.mutation, s.subscription)
+        }
+        .SchemaExtension(se) => {
+            m.word("extend")
+            m.word("schema")
+            m.write_directives(se.directives.view_of())
+            if se.query is .Some(_) || se.mutation is .Some(_) || se.subscription is .Some(_) {
+                m.write_root_ops(se.query, se.mutation, se.subscription)
+            }
+        }
+        .Type(td) => match td {
+            .Scalar(x) => {
+                if x.description is .Some(d) { m.string(d) }
+                m.word("scalar")
+                m.word(x.name)
+                m.write_directives(x.directives.view_of())
+            }
+            .Object(x) => {
+                if x.description is .Some(d) { m.string(d) }
+                m.word("type")
+                m.word(x.name)
+                m.write_implements(x.implements_interfaces.view_of())
+                m.write_directives(x.directives.view_of())
+                m.write_field_defs(x.fields.view_of())
+            }
+            .Interface(x) => {
+                if x.description is .Some(d) { m.string(d) }
+                m.word("interface")
+                m.word(x.name)
+                m.write_implements(x.implements_interfaces.view_of())
+                m.write_directives(x.directives.view_of())
+                m.write_field_defs(x.fields.view_of())
+            }
+            .Union(x) => {
+                if x.description is .Some(d) { m.string(d) }
+                m.word("union")
+                m.word(x.name)
+                m.write_directives(x.directives.view_of())
+                m.write_union_members(x.types.view_of())
+            }
+            .Enum(x) => {
+                if x.description is .Some(d) { m.string(d) }
+                m.word("enum")
+                m.word(x.name)
+                m.write_directives(x.directives.view_of())
+                m.write_enum_values(x.values.view_of())
+            }
+            .InputObject(x) => {
+                if x.description is .Some(d) { m.string(d) }
+                m.word("input")
+                m.word(x.name)
+                m.write_directives(x.directives.view_of())
+                m.write_input_field_defs(x.fields.view_of())
+            }
+        },
+        .TypeExtension(te) => match te {
+            .Scalar(x) => {
+                m.word("extend")
+                m.word("scalar")
+                m.word(x.name)
+                m.write_directives(x.directives.view_of())
+            }
+            .Object(x) => {
+                m.word("extend")
+                m.word("type")
+                m.word(x.name)
+                m.write_implements(x.implements_interfaces.view_of())
+                m.write_directives(x.directives.view_of())
+                m.write_field_defs(x.fields.view_of())
+            }
+            .Interface(x) => {
+                m.word("extend")
+                m.word("interface")
+                m.word(x.name)
+                m.write_implements(x.implements_interfaces.view_of())
+                m.write_directives(x.directives.view_of())
+                m.write_field_defs(x.fields.view_of())
+            }
+            .Union(x) => {
+                m.word("extend")
+                m.word("union")
+                m.word(x.name)
+                m.write_directives(x.directives.view_of())
+                m.write_union_members(x.types.view_of())
+            }
+            .Enum(x) => {
+                m.word("extend")
+                m.word("enum")
+                m.word(x.name)
+                m.write_directives(x.directives.view_of())
+                m.write_enum_values(x.values.view_of())
+            }
+            .InputObject(x) => {
+                m.word("extend")
+                m.word("input")
+                m.word(x.name)
+                m.write_directives(x.directives.view_of())
+                m.write_input_field_defs(x.fields.view_of())
+            }
+        },
+        .Directive(d) => {
+            if d.description is .Some(desc) { m.string(desc) }
+            m.word("directive")
+            m.punct_byte('@')
+            m.word(d.name)
+            m.write_arguments_def(d.arguments.view_of())
+            if d.repeatable {
+                m.word("repeatable")
+            }
+            if !d.locations.is_empty() {
+                m.word("on")
+                for i in 0u64..d.locations.len() {
+                    if i > 0u64 {
+                        m.punct_byte('|')
+                    }
+                    m.word(d.locations[i].as_str())
+                }
+            }
+        }
+    }
+}
+
+/// Minify a parsed GraphQL `Document` into a compact, single-line canonical string while
+/// preserving mandatory token separation (ideal for persisted queries and gateway caches).
+pub fn minify_document(doc: Document) -> str {
+    let cap: u64 = (doc.definitions.len() * 32u64) + 64u64
+    let m: Minifier = Minifier.new(cap)
+    for def in doc.definitions {
+        m.write_definition(def)
+    }
+    m.out.finish()
+}
+
+/// Convenience method to minify a parsed `Document`.
+pub fn Document.minify(doc: Document) -> str {
+    minify_document(doc)
+}
+
+/// Fast zero-AST token-stream minifier for raw GraphQL source text.
+/// Strips comments, insignificant commas, and redundant whitespace while keeping a single
+/// space between adjacent non-punctuator tokens.
+pub fn minify_source(source: str) -> str fails { ParseError } {
+    let lex: Lexer = Lexer.new(source)
+    let out: std.text.Builder = std.text.Builder.with_capacity(source.len())
+    let prev_non_punct: bool = false
+    loop {
+        let tok: Token = lex.next_token()?
+        if tok.kind is .Eof {
+            break
+        }
+        let is_non_punct: bool = !tok.kind.is_punctuator()
+        if prev_non_punct && is_non_punct {
+            out.push_byte(' ')
+        }
+        out.push_str_range(source, tok.span.start, tok.span.len())
+        prev_non_punct = is_non_punct
+    }
+    out.finish()
+}
+
+/// Alias for `minify_source` matching `graphql-rust/graphql-parser`'s `minify_query`.
+pub fn minify_query(source: str) -> str fails { ParseError } {
+    minify_source(source)?
+}

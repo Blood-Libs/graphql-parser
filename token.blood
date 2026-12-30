@@ -1,0 +1,83 @@
+/// Lexical token kinds and token spans for GraphQL (October 2021 Spec).
+namespace graphql_parser
+
+/// Every lexical token kind defined by the GraphQL October 2021 Specification.
+@derive(Copy, Eq, Show)
+pub enum TokenKind {
+    // Punctuators
+    Bang,
+    Dollar,
+    Amp,
+    LParen,
+    RParen,
+    Spread,
+    Colon,
+    Equals,
+    At,
+    LBracket,
+    RBracket,
+    LBrace,
+    Pipe,
+    RBrace,
+
+    // Non-punctuator tokens
+    Name,
+    IntValue,
+    FloatValue,
+    StringValue,
+    BlockString,
+
+    // End of input sentinel
+    Eof,
+}
+
+/// A single lexed token referencing its byte range and `(line, col)` in the source text.
+/// No string allocation occurs during tokenization; slice `source[tok.span.start..tok.span.end]`
+/// on demand.
+@derive(Copy, Eq, Show)
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+}
+
+/// True iff `kind` is one of the 14 GraphQL punctuators.
+@inline
+pub fn TokenKind.is_punctuator(kind: TokenKind) -> bool {
+    match kind {
+        .Bang | .Dollar | .Amp | .LParen | .RParen | .Spread | .Colon | .Equals | .At
+        | .LBracket | .RBracket | .LBrace | .Pipe | .RBrace => true,
+        _ => false,
+    }
+}
+
+/// Static spelling of a punctuator token, or a human-readable kind name for non-punctuators.
+pub fn TokenKind.describe(kind: TokenKind) -> str {
+    match kind {
+        .Bang => "!",
+        .Dollar => "$",
+        .Amp => "&",
+        .LParen => "(",
+        .RParen => ")",
+        .Spread => "...",
+        .Colon => ":",
+        .Equals => "=",
+        .At => "@",
+        .LBracket => "[",
+        .RBracket => "]",
+        .LBrace => "{",
+        .Pipe => "|",
+        .RBrace => "}",
+        .Name => "Name",
+        .IntValue => "IntValue",
+        .FloatValue => "FloatValue",
+        .StringValue => "StringValue",
+        .BlockString => "BlockString",
+        .Eof => "<EOF>",
+    }
+}
+
+/// Borrow the exact source slice of `tok` from `source` with zero allocations.
+@inline
+pub fn Token.lexeme(tok: Token, source: str) -> view str {
+    source[tok.span.start..tok.span.end]
+}
