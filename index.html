@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>graphql-parser | Blood-Libs Pure Blood Library</title>
+  <meta name="description" content="graphql-parser (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) GraphQL Oct 2021 Query &amp; SDL lexer, parser, AST, DoS-proof validator, formatter, a">
+  <link rel="canonical" href="https://blood-libs.github.io/graphql-parser/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood-Libs">
+  <meta property="og:title" content="graphql-parser | Blood-Libs Pure Blood Library">
+  <meta property="og:description" content="graphql-parser (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) GraphQL Oct 2021 Query &amp; SDL lexer, parser, AST, DoS-proof validator, formatter, a">
+  <meta property="og:url" content="https://blood-libs.github.io/graphql-parser/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="graphql-parser | Blood-Libs Pure Blood Library">
+  <meta name="twitter:description" content="graphql-parser (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) GraphQL Oct 2021 Query &amp; SDL lexer, parser, AST, DoS-proof validator, formatter, a">
+  <script>(function(){try{var t=localStorage.getItem("blood-libs-theme");if(!t){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "graphql-parser", "description": "Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) GraphQL Oct 2021 Query & SDL lexer, parser, AST, DoS-proof validator, formatter, and minifier", "version": "v0.1.0", "programmingLanguage": "Blood", "codeRepository": "https://github.com/Blood-Libs/graphql-parser", "url": "https://blood-libs.github.io/graphql-parser/", "license": "https://opensource.org/licenses/MIT", "keywords": ["ast", "blood", "blood-lang", "graphql", "graphql-parser", "wasm32", "zero-unsafe"], "dateModified": "2026-12-31"}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div id="live-status" class="sr-only" aria-live="polite"></div>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-group">
+        <a class="brand" href="../"><svg class="brand-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#161513"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 1 1 7.5 17.5 Z" fill="#9E1B24"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 0 1 16 26.3 Z" fill="#C9333E"/><path d="M16 11 L20 17.2 A4.2 4.2 0 0 1 16 21.8 Z" fill="#F7F6F3" fill-opacity="0.22"/></svg><span>Blood-Libs</span></a>
+        <span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-current">graphql-parser</span>
+      </div>
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#install">Install</a><a href="#benchmarks">Benchmarks</a><a href="#documentation">Docs</a><a href="#api">API</a><a href="https://github.com/Blood-Libs/graphql-parser" rel="noopener">GitHub</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark theme">
+          <span class="theme-label">Dark</span>
+        </button>
+        <button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          Menu
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    
+    <section class="masthead">
+      <div class="container">
+        <h1>graphql-parser</h1>
+        <p class="masthead-sub">Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) GraphQL Oct 2021 Query &amp; SDL lexer, parser, AST, DoS-proof validator, formatter, and minifier</p>
+        <div class="meta-line"><span>Version <strong class="mono">v0.1.0</strong></span><span>License <strong>MIT</strong></span><span>Purity <strong class="mono">caps: []</strong>, 0 unsafe</span><span>Target <strong class="mono">wasm32-unknown-unknown</strong></span><span>Tests <strong class="tnum">37/37 native passed</strong> (1.24s)</span><span>Upstream <strong>graphql-rust/graphql-parser 0.4.1</strong></span></div>
+        <div class="cta-row">
+          <a class="btn-primary" href="https://github.com/Blood-Libs/graphql-parser" rel="noopener">View source on GitHub</a>
+          <a class="btn-quiet" href="https://github.com/Blood-Libs/graphql-parser/releases/tag/v0.1.0" rel="noopener">Release v0.1.0</a>
+          <a class="btn-quiet" href="../benchmarks/">All benchmarks</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <section class="section" id="install">
+        <h2>Install</h2>
+        <p class="section-lead">Requires Blood <span class="mono">v0.0.26</span>. Core library declares <span class="mono">caps: []</span> and uses zero <span class="mono">unsafe</span> blocks.</p>
+        <div class="install-grid">
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">CLI (blood pkg add)</span>
+              <button type="button" class="copy-btn" data-copy="install-cmd" aria-label="Copy install command">Copy</button>
+            </div>
+            <pre><code id="install-cmd"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/graphql-parser@v0.1.0 --name graphql_parser</code></pre>
+          </div>
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">package.blood</span>
+              <button type="button" class="copy-btn" data-copy="pkg-blood-snip" aria-label="Copy package.blood snippet">Copy</button>
+            </div>
+            <pre><code id="pkg-blood-snip"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [<span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;graphql_parser&quot;</span>, caps: [] }]
+    caps: []
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      
+        <section class="section" id="benchmarks">
+          <h2>Benchmarks vs Rust 1.101</h2>
+          <p class="section-lead">Measured on AMD Ryzen 9 9950X3D (Ubuntu 24.04, Blood v0.0.26, rustc 1.101.0) with deterministic fixtures and exact FNV-1a parity checksums. Full suite in <a href="../benchmarks/">Blood-Libs Benchmarks</a>.</p>
+          <div class="bench-grid">
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native x86_64 latency</span>
+                <span class="bench-verdict is-blood">Blood 3.03x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:33.0%"></div></div><span class="bar-val">0.814 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">2.470 ms</span></div>
+              <p class="bench-note">45 iters per sample, 15 ABBA rounds, lower is faster.</p>
+            </div>
+            
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">WASM32 freestanding (Node v22 V8)</span>
+                <span class="bench-verdict is-blood">Blood 2.54x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:39.4%"></div></div><span class="bar-val">1.352 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">3.427 ms</span></div>
+              <p class="bench-note">19 iters per sample, 0 host imports, lower is faster.</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native ELF binary size</span>
+                <span class="bench-verdict is-blood">-52% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:48.5%"></div></div><span class="bar-val">293.8 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">606.2 KiB</span></div>
+              <p class="bench-note">WASM Oz gzip: <strong>55.1 KiB</strong> vs Rust 87.7 KiB (-37%)</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native peak RSS</span>
+                <span class="bench-verdict is-blood">-13% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:87.5%"></div></div><span class="bar-val">2124 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">2428 KiB</span></div>
+              <p class="bench-note">Measured with default overflow traps enabled in Blood.</p>
+            </div>
+          </div>
+          
+          <div class="verify-box">
+            <div><span class="verify-label">Fixture size</span><span class="verify-val">113666 bytes</span></div>
+            <div><span class="verify-label">FNV-1a parity checksum</span><span class="verify-val">1987409161428466316</span></div>
+            <div><span class="verify-label">5x liveness scaling</span><span class="verify-val">Blood 4.98x / Rust 4.93x</span></div>
+            <div style="grid-column: 1 / -1;"><span class="verify-label">Fixture SHA-256</span><span class="verify-val">48102c5de8c598ce7de41019c9492513f1a131092943378716a20c1cf4eb56ee</span></div>
+          </div>
+          <div class="caveat-box"><strong>Methodology note</strong><p>Hand-written byte-sliced lexer and recursive-descent parser make Blood <strong>3.03× faster natively</strong> and <strong>2.54× faster in WASM32</strong> than <code>combine</code>-based Rust <code>graphql-parser</code>, with 52% smaller ELF, 37% smaller <code>Oz</code> gzipped WASM (<code>55.1 KiB</code>), 13% lower RSS, and full October 2021 Spec + DoS-proof static validator included.</p></div>
+        </section>
+
+      <section class="section" id="documentation">
+        <h2>Documentation</h2>
+        <div class="prose"><p>A complete, pure-Blood (<code>v0.0.26</code>) lexer, recursive-descent parser, typed AST, static query validator, O(V + E) depth/complexity analyzer, canonical pretty-printer, and compact minifier for the <strong>GraphQL October 2021 Specification</strong> (Executable Queries + Schema Definition Language + Extensions), inspired by <a href="https://github.com/graphql-rust/graphql-parser" rel="noopener"><code>graphql-rust/graphql-parser</code></a>.</p>
+<ul><li><strong>Pure &amp; sandbox-safe (<code>caps: []</code>, <code>0 unsafe</code>, zero dependencies, zero I/O):</strong> runs identically on native targets, the Blood BIR VM, and freestanding <code>wasm32-unknown-unknown</code>.</li><li><strong>Byte-oriented lexer:</strong> scans raw UTF-8 <code>[u8]</code> slices with a 256-byte classification table, zero per-character string allocations, full <code>(line, col, start, end)</code> spans, UTF-8 BOM handling, <code>\uXXXX</code> + UTF-16 surrogate pairs + <code>\u{...}</code> Unicode escapes, and the official <code>BlockStringValue</code> common-indentation stripping algorithm.</li><li><strong>Full October 2021 Grammar:</strong> Executable Queries (<code>parse_query</code>), Schema SDL (<code>parse_schema</code>), Unified Documents (<code>parse_document</code>), and embedded single-definition consumption (<code>consume_executable_definition</code>), with configurable anti-DoS recursion depth (<code>MAX_DEPTH = 128</code>) and token limits (<code>ParseOptions</code>).</li><li><strong>Lossless Round-Trip Formatter &amp; Minifier:</strong> built on <code>std.text.Builder</code> with both AST-level (<code>format_document</code>, <code>format_document_with</code>, <code>minify_document</code>) and zero-AST token-stream (<code>minify_source</code> / <code>minify_query</code>) APIs — ideal for persisted queries and GraphQL gateway caches.</li><li><strong>Static Validator &amp; DoS-Proof Analyzer:</strong> detects fragment cycles, undefined/unused fragments, duplicate operation/fragment/variable/argument/object-field names, lone anonymous operation violations, and undeclared/unused variables (transitively across fragments), using <code>std.SecureMap</code> against HashDoS. Computes exact <code>query_depth</code>, expanded <code>field_count</code>, depth-weighted <code>selection_complexity</code>, <code>alias_count</code>, and <code>directive_count</code> in <strong>O(V + E)</strong> time via DAG memoization (immune to exponential fragment-spread bombs).</li></ul>
+<h2 id="doc-installation">Installation<a class="heading-anchor" href="#doc-installation" aria-label="Link to section">#</a></h2>
+<p>Add <code>graphql_parser</code> to your Blood package:</p>
+<div class="copy-block"><div class="copy-head"><span class="mono">sh</span><button type="button" class="copy-btn" data-copy="doc-code-1" aria-label="Copy sh snippet">Copy</button></div><pre><code id="doc-code-1"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/graphql-parser@v0.1.0 --name graphql_parser</code></pre></div>
+<p>Or declare it directly in <code>package.blood</code>:</p>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-2" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-2"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    caps: []
+    deps: [
+        <span class="tok-kw">Dep</span> {
+            name: <span class="tok-str">&quot;graphql_parser&quot;</span>
+            source: .Git { url: <span class="tok-str">&quot;https://github.com/Blood-Libs/graphql-parser.git&quot;</span>, tag: <span class="tok-str">&quot;v0.1.0&quot;</span> }
+        }
+    ]
+}</code></pre></div>
+<h2 id="doc-quick-start">Quick Start<a class="heading-anchor" href="#doc-quick-start" aria-label="Link to section">#</a></h2>
+<h3 id="doc-parse-format-and-minify-an-executable-query">Parse, Format, and Minify an Executable Query<a class="heading-anchor" href="#doc-parse-format-and-minify-an-executable-query" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-3" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-3"><span class="tok-kw">let</span> src: <span class="tok-type">str</span> = <span class="tok-str">&quot;query GetUser($$id: ID!) { user(id: $$id) { id name } }&quot;</span>
+<span class="tok-kw">let</span> doc: graphql_parser.Document = graphql_parser.parse_query(src)?
+
+<span class="tok-kw">let</span> pretty: <span class="tok-type">str</span> = graphql_parser.format_document(doc)
+<span class="tok-com">// query GetUser($id: ID!) {</span>
+<span class="tok-com">//   user(id: $id) {</span>
+<span class="tok-com">//     id</span>
+<span class="tok-com">//     name</span>
+<span class="tok-com">//   }</span>
+<span class="tok-com">// }</span>
+
+<span class="tok-kw">let</span> compact: <span class="tok-type">str</span> = graphql_parser.minify_document(doc)
+<span class="tok-com">// query GetUser($id:ID!){user(id:$id){id name}}</span>
+
+<span class="tok-com">// Fast zero-AST token-stream minification directly from source:</span>
+<span class="tok-kw">let</span> fast_min: <span class="tok-type">str</span> = graphql_parser.minify_source(src)?</code></pre></div>
+<h3 id="doc-parse-a-schema-definition-language-sdl-document">Parse a Schema Definition Language (SDL) Document<a class="heading-anchor" href="#doc-parse-a-schema-definition-language-sdl-document" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-4" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-4"><span class="tok-kw">let</span> sdl: <span class="tok-type">str</span> = <span class="tok-str">&quot;
+\&quot;\&quot;\&quot;
+User account record.
+\&quot;\&quot;\&quot;
+type User implements Node {
+  id: ID!
+  email: String!
+}
+
+extend schema @link(url: \&quot;https://specs.apollo.dev/federation/v2.0\&quot;)
+&quot;</span>
+<span class="tok-kw">let</span> schema: graphql_parser.Document = graphql_parser.parse_schema(sdl)?
+<span class="tok-kw">let</span> canonical: <span class="tok-type">str</span> = schema.format()</code></pre></div>
+<h3 id="doc-static-query-validation-and-gateway-dos-protection">Static Query Validation and Gateway DoS Protection<a class="heading-anchor" href="#doc-static-query-validation-and-gateway-dos-protection" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-5" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-5"><span class="tok-kw">let</span> doc: graphql_parser.Document = graphql_parser.parse_query(untrusted_query)?
+
+<span class="tok-com">// Static checks: fragment cycles, undefined/unused fragments &amp; variables, duplicates</span>
+<span class="tok-kw">let</span> report: graphql_parser.ValidationReport = graphql_parser.validate_query(doc)
+<span class="tok-kw">if</span> !report.is_valid() {
+    <span class="tok-kw">for</span> err <span class="tok-kw">in</span> report.errors {
+        <span class="tok-com">// err.kind, err.span, err.name, err.format()</span>
+    }
+}
+
+<span class="tok-com">// O(V + E) depth &amp; complexity metrics (safe even on exponential fragment DAG bombs)</span>
+<span class="tok-kw">let</span> metrics: graphql_parser.QueryAnalysis = graphql_parser.analyze_query(doc)
+<span class="tok-com">// metrics.query_depth, metrics.field_count, metrics.selection_complexity,</span>
+<span class="tok-com">// metrics.alias_count, metrics.directive_count, metrics.has_fragment_cycle</span>
+
+<span class="tok-com">// Combined static validation + DoS admission budgets:</span>
+<span class="tok-kw">let</span> limits: graphql_parser.QueryLimits = graphql_parser.QueryLimits {
+    max_depth: <span class="tok-num">10</span>,
+    max_fields: <span class="tok-num">200</span>,
+    max_complexity: <span class="tok-num">1_000</span>,
+    max_aliases: <span class="tok-num">30</span>,
+    max_directives: <span class="tok-num">20</span>,
+}
+<span class="tok-kw">let</span> gated: graphql_parser.ValidationReport = graphql_parser.validate_query_with_limits(doc, limits)</code></pre></div>
+<h3 id="doc-custom-parser-limits-parseoptions">Custom Parser Limits (<code>ParseOptions</code>)<a class="heading-anchor" href="#doc-custom-parser-limits-parseoptions" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-6" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-6"><span class="tok-kw">let</span> opts: graphql_parser.ParseOptions = graphql_parser.ParseOptions {
+    max_depth: <span class="tok-num">64</span>,
+    max_tokens: <span class="tok-num">10_000</span>,
+}
+<span class="tok-kw">let</span> doc: graphql_parser.Document = graphql_parser.parse_document_with(input, opts)?</code></pre></div>
+<h2 id="doc-feature-parity-matrix">Feature &amp; Parity Matrix<a class="heading-anchor" href="#doc-feature-parity-matrix" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Area</th><th><code>graphql-rust/graphql-parser</code> (<code>1340772</code>)</th><th><code>graphql_parser</code> (Blood <code>v0.1.0</code>)</th><th>Notes</th></tr></thead><tbody><tr><td><strong>Lexer &amp; Punctuators</strong></td><td>14 punctuators, BOM, <code>#</code> comments, commas</td><td>Full October 2021 Spec</td><td>Byte-sliced <code>[u8]</code> scanner with 256-byte LUT and <code>(line, col, start, end)</code> spans</td></tr><tr><td><strong>Numbers (<code>Int</code> / <code>Float</code>)</strong></td><td>Rejects <code>0e0</code> / <code>1e9</code> without sign</td><td>Full October 2021 Spec</td><td>Accepts <code>0e0</code>, <code>1e9</code>, enforces negative lookahead, safe <code>i64</code>/<code>f64</code> overflow rejection</td></tr><tr><td><strong>Strings &amp; Escapes</strong></td><td><code>\uXXXX</code> only; <code>\b</code> decoded as <code>U+0010</code></td><td><code>\uXXXX</code>, UTF-16 surrogate pairs, <code>\u{...}</code>, spec <code>\b</code> (<code>U+0008</code>)</td><td>Fixes upstream <code>\b</code> bug and supports supplementary Unicode scalars</td></tr><tr><td><strong>Block Strings (<code>&quot;&quot;&quot;</code>)</strong></td><td><code>BlockStringValue</code></td><td>Official <code>BlockStringValue</code> (Sec. 2.9.4)</td><td>Zero per-line allocations; handles <code>\r\n</code>, <code>\r</code>, tabs, <code>\&quot;&quot;&quot;</code>, lossless round-trip</td></tr><tr><td><strong>Executable Queries</strong></td><td>Operations, shorthand, fragments, inline fragments</td><td>Full October 2021 Spec + variable directives</td><td>Also fixes upstream nameless subscription variable formatting</td></tr><tr><td><strong>Schema SDL &amp; Extensions</strong></td><td>Types, directives, 6 type extensions (no <code>extend schema</code>, no schema description)</td><td>Full October 2021 Spec including <code>schema</code> description, <code>extend schema</code>, <code>extend interface ... implements ...</code>, all 19 <code>DirectiveLocation</code>s</td><td><code>VariableDefinition</code> properly classified as executable</td></tr><tr><td><strong>Unified Document Parsing</strong></td><td>Separate <code>query::Document</code> and <code>schema::Document</code> only</td><td><code>parse_query</code>, <code>parse_schema</code>, and unified <code>parse_document</code></td><td>All three share a typed <code>Document</code> AST + strict mode enforcement</td></tr><tr><td><strong>Formatter &amp; Minifier</strong></td><td>Pretty-printer (<code>Style</code>) + <code>minify_query</code> (floats like <code>1.23e4</code> print as <code>12300</code> -&gt; <code>Int</code>)</td><td><code>format_document</code>, <code>format_document_with</code>, <code>minify_document</code>, <code>minify_source</code></td><td>Always preserves float/int distinction and safe block-string round-tripping</td></tr><tr><td><strong>Static Validator</strong></td><td>Not included</td><td><code>validate_query</code>, <code>validate_query_with_limits</code></td><td>Cycles, undefined/unused fragments &amp; variables, duplicates, lone anonymous op</td></tr><tr><td><strong>Depth &amp; Complexity Analyzer</strong></td><td>Not included</td><td><code>analyze_query</code>, <code>query_depth</code>, <code>field_count</code>, <code>selection_complexity</code></td><td>O(V + E) DAG memoization with saturating arithmetic against fragment bombs</td></tr><tr><td><strong>Anti-DoS Limits</strong></td><td>Hardcoded recursion limit <code>50</code></td><td>Configurable <code>MAX_DEPTH = 128</code>, <code>max_tokens</code>, <code>QueryLimits</code></td><td>HashDoS-safe <code>std.SecureMap</code> in validation and analysis</td></tr></tbody></table></div>
+<h2 id="doc-limitations">Limitations<a class="heading-anchor" href="#doc-limitations" aria-label="Link to section">#</a></h2>
+<ul><li><strong>Schema-independent validation only:</strong> <code>validate_query</code> checks all structural and scope rules that do not require a compiled GraphQL schema (fragment cycles, undefined/unused fragments and variables, duplicate names, lone anonymous operations, and DoS budgets). Type-checking fields, arguments, and fragment type conditions against a concrete SDL schema is intentionally out of scope for the parser package.</li><li><strong>Comments are not preserved in the AST:</strong> <code>#</code> comments are treated as ignored tokens per the GraphQL specification and are stripped during formatting and minification.</li><li><strong>64-bit signed integers:</strong> <code>Value.Int</code> stores <code>i64</code> (wider than GraphQL&#x27;s 32-bit <code>Int</code> scalar, matching <code>graphql-rust/graphql-parser</code>); literals outside <code>i64::MIN..=i64::MAX</code> return <code>ParseErrorKind.InvalidInt</code>.</li></ul>
+<h2 id="doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101">Benchmarks (Blood <code>v0.0.26</code> / pkg <code>v0.1.0</code> vs Rust <code>1.101</code>)<a class="heading-anchor" href="#doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101" aria-label="Link to section">#</a></h2>
+<p>Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/<code>wasm-ld</code> 18.1.3, <code>rustc 1.101.0</code>, Node.js v22.24.0 V8, <code>wasm-opt</code> 108, <code>gzip -9 -n</code>) against <code>graphql-rust/graphql-parser</code> 0.4.1 using identical fixtures, identical FNV-1a 64-bit output checksums (<code>1987409161428466316</code>), ABBA interleaving, and <code>5×</code> liveness gates. Full harness and all 100 libraries: <a href="../benchmarks/"><code>Blood-Libs/benchmarks</code></a>.</p>
+<p><strong>Workload:</strong> Parse 120 GraphQL Executable Query documents (<code>query</code>/<code>mutation</code>/<code>subscription</code>/shorthand, fragments, directives, variables), minify and re-parse each query, plus parse and walk 36 Schema SDL documents (114 KiB total).</p>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th class="num">Blood <code>v0.0.26</code> (<code>0 unsafe</code>)</th><th class="num">Rust <code>1.101</code> (<code>lto=fat</code>)</th><th>Comparison</th></tr></thead><tbody><tr><td><strong>Native x86_64 speed</strong> (median, 15 ABBA)</td><td class="num">0.814 ms/call</td><td class="num">2.470 ms/call</td><td><strong>Blood 3.03× faster</strong></td></tr><tr><td><strong>Native Peak RSS</strong> (<code>/usr/bin/time -v</code>)</td><td class="num">2124 KiB</td><td class="num">2428 KiB</td><td>-13%</td></tr><tr><td><strong>Native ELF binary</strong> (stripped release)</td><td class="num">293.8 KiB</td><td class="num">606.2 KiB</td><td>-52%</td></tr><tr><td><strong>Release build time</strong> (cold)</td><td class="num">2.1s</td><td class="num">9.1s</td><td>4.3× faster Blood build</td></tr><tr><td><strong>WASM32 speed</strong> (Node V8, 0 host imports)</td><td class="num">1.352 ms/call</td><td class="num">3.427 ms/call</td><td><strong>Blood 2.54× faster</strong></td></tr><tr><td><strong>WASM32 <code>speed</code> size</strong> (raw / <code>gzip -9 -n</code>)</td><td class="num">185.2 KiB / <strong>65.8 KiB</strong></td><td class="num">284.0 KiB / 102.6 KiB</td><td>-36% gzip</td></tr><tr><td><strong>WASM32 <code>size + wasm-opt -Oz</code></strong> (raw / gz)</td><td class="num">122.6 KiB / <strong>55.1 KiB</strong></td><td class="num">215.2 KiB / 87.7 KiB</td><td>-37% gzip</td></tr><tr><td><strong>Native LLVM test suite</strong> (<code>--engine native</code>)</td><td class="num"><code>ok listed=0 picked=37 executed=37 passed=37 failed=0 skipped=0 refused=0</code> (1.24s)</td><td class="num">—</td><td>0 failed, 0 refused</td></tr></tbody></table></div>
+<blockquote><p><strong>Honest note:</strong> Hand-written byte-sliced lexer and recursive-descent parser make Blood <strong>3.03× faster natively</strong> and <strong>2.54× faster in WASM32</strong> than <code>combine</code>-based Rust <code>graphql-parser</code>, with 52% smaller ELF, 37% smaller <code>Oz</code> gzipped WASM (<code>55.1 KiB</code>), 13% lower RSS, and full October 2021 Spec + DoS-proof static validator included.</p></blockquote>
+<h2 id="doc-license">License<a class="heading-anchor" href="#doc-license" aria-label="Link to section">#</a></h2>
+<p>Licensed under the <a href="https://github.com/Blood-Libs/graphql-parser/blob/main/LICENSE" rel="noopener">MIT License</a>. See <a href="https://github.com/Blood-Libs/graphql-parser/blob/main/NOTICE.md" rel="noopener">NOTICE.md</a> for upstream attribution to <code>graphql-rust/graphql-parser</code> and the GraphQL Specification.</p></div>
+      </section>
+
+      
+    <section class="section" id="api">
+      <h2>API &amp; Modules</h2>
+      <p class="section-lead">12 Blood files, 6,475 LOC, 21 public functions, and 51 public types/constants extracted directly from <span class="mono">main</span>.</p>
+      
+      <div class="toolbar">
+        <div class="field field-search">
+          <label for="mod-search">Filter modules and symbols</label>
+          <input id="mod-search" class="input" type="search" placeholder="Search file path, pub fn, struct, enum..." autocomplete="off">
+        </div>
+      </div>
+      <div class="results-bar">
+        <span id="mod-count">Showing 11 of 11 files</span>
+      </div>
+      <div class="module-list" id="mod-list">
+        <details class="module-row" data-search="ast.blood  pub struct document pub enum definition pub struct objectfield pub enum value pub enum typeref pub struct argument pub struct directive pub enum operationkind pub struct variabledefinition pub struct operationdefinition pub struct fragmentdefinition pub struct selectionset pub enum selection pub struct field pub struct fragmentspread pub struct inlinefragment pub struct schemadefinition pub struct schemaextension pub enum typedefinition pub enum typeextension pub struct scalartype pub struct scalartypeextension pub struct fielddefinition pub struct inputvaluedefinition pub struct objecttype pub struct objecttypeextension pub struct interfacetype pub struct interfacetypeextension pub struct uniontype pub struct uniontypeextension pub struct enumvaluedefinition pub struct enumtype pub struct enumtypeextension pub struct inputobjecttype pub struct inputobjecttypeextension pub enum directivelocation pub struct directivedefinition"><summary><span class="mod-file">ast.blood</span><span class="mod-meta mod-hide-sm">760 LOC</span><span class="mod-meta mod-hide-sm">37 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Document</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> Definition</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ObjectField</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> Value</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> TypeRef</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Argument</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Directive</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> OperationKind</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VariableDefinition</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> OperationDefinition</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> FragmentDefinition</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> SelectionSet</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> Selection</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Field</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> FragmentSpread</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> InlineFragment</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> SchemaDefinition</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> SchemaExtension</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> TypeDefinition</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> TypeExtension</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ScalarType</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ScalarTypeExtension</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> FieldDefinition</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> InputValueDefinition</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ObjectType</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ObjectTypeExtension</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> InterfaceType</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> InterfaceTypeExtension</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> UnionType</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> UnionTypeExtension</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> EnumValueDefinition</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> EnumType</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> EnumTypeExtension</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> InputObjectType</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> InputObjectTypeExtension</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> DirectiveLocation</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> DirectiveDefinition</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/graphql-parser/blob/main/ast.blood" rel="noopener">View ast.blood on GitHub</a></p></div></details><details class="module-row" data-search="format.blood pub fn format_document(doc: document) -&gt; str pub fn format_document_with(doc: document, style: formatstyle) -&gt; str pub fn minify_document(doc: document) -&gt; str pub fn minify_source(source: str) -&gt; str fails pub fn minify_query(source: str) -&gt; str fails pub struct formatstyle"><summary><span class="mod-file">format.blood</span><span class="mod-meta mod-hide-sm">1312 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">5 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> FormatStyle</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> format_document(doc: Document) -&gt; <span class="tok-type">str</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> format_document_with(doc: Document, style: FormatStyle) -&gt; <span class="tok-type">str</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> minify_document(doc: Document) -&gt; <span class="tok-type">str</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> minify_source(source: <span class="tok-type">str</span>) -&gt; <span class="tok-type">str</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> minify_query(source: <span class="tok-type">str</span>) -&gt; <span class="tok-type">str</span> <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/graphql-parser/blob/main/format.blood" rel="noopener">View format.blood on GitHub</a></p></div></details><details class="module-row" data-search="lexer.blood pub fn tokenize(source: str) -&gt; vec&lt;token&gt; fails pub fn decode_string_literal(raw: str, span: span) -&gt; str fails pub fn decode_block_string_literal(raw: str) -&gt; str pub struct lexer"><summary><span class="mod-file">lexer.blood</span><span class="mod-meta mod-hide-sm">819 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">3 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Lexer</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> tokenize(source: <span class="tok-type">str</span>) -&gt; <span class="tok-type">Vec</span>&lt;Token&gt; <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> decode_string_literal(raw: <span class="tok-type">str</span>, span: Span) -&gt; <span class="tok-type">str</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> decode_block_string_literal(raw: <span class="tok-type">str</span>) -&gt; <span class="tok-type">str</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/graphql-parser/blob/main/lexer.blood" rel="noopener">View lexer.blood on GitHub</a></p></div></details><details class="module-row" data-search="parser.blood pub fn parse_query(source: str) -&gt; document fails pub fn parse_query_with(source: str, options: parseoptions) -&gt; document fails pub fn parse_schema(source: str) -&gt; document fails pub fn parse_schema_with(source: str, options: parseoptions) -&gt; document fails pub fn parse_document(source: str) -&gt; document fails pub fn parse_document_with(source: str, options: parseoptions) -&gt; document fails pub fn consume_executable_definition(source: str) -&gt; (definition, str) fails "><summary><span class="mod-file">parser.blood</span><span class="mod-meta mod-hide-sm">1291 LOC</span><span class="mod-meta mod-hide-sm">0 types</span><span class="mod-meta">7 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_query(source: <span class="tok-type">str</span>) -&gt; Document <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_query_with(source: <span class="tok-type">str</span>, options: ParseOptions) -&gt; Document <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_schema(source: <span class="tok-type">str</span>) -&gt; Document <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_schema_with(source: <span class="tok-type">str</span>, options: ParseOptions) -&gt; Document <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_document(source: <span class="tok-type">str</span>) -&gt; Document <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_document_with(source: <span class="tok-type">str</span>, options: ParseOptions) -&gt; Document <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> consume_executable_definition(source: <span class="tok-type">str</span>) -&gt; (Definition, <span class="tok-type">str</span>) <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/graphql-parser/blob/main/parser.blood" rel="noopener">View parser.blood on GitHub</a></p></div></details><details class="module-row" data-search="span.blood  pub const max_depth pub struct span pub enum parseerrorkind pub struct parseerror pub struct parseoptions"><summary><span class="mod-file">span.blood</span><span class="mod-meta mod-hide-sm">97 LOC</span><span class="mod-meta mod-hide-sm">5 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> MAX_DEPTH</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Span</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> ParseErrorKind</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ParseError</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ParseOptions</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/graphql-parser/blob/main/span.blood" rel="noopener">View span.blood on GitHub</a></p></div></details><details class="module-row" data-search="token.blood  pub enum tokenkind pub struct token"><summary><span class="mod-file">token.blood</span><span class="mod-meta mod-hide-sm">83 LOC</span><span class="mod-meta mod-hide-sm">2 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> TokenKind</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Token</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/graphql-parser/blob/main/token.blood" rel="noopener">View token.blood on GitHub</a></p></div></details><details class="module-row" data-search="validate.blood pub fn validate_query(doc: document) -&gt; validationreport pub fn validate_query_with_limits(doc: document, limits: querylimits) -&gt; validationreport pub fn analyze_query(doc: document) -&gt; queryanalysis pub fn query_depth(doc: document) -&gt; u64 pub fn field_count(doc: document) -&gt; u64 pub fn selection_complexity(doc: document) -&gt; u64 pub enum validationerrorkind pub struct validationerror pub struct validationreport pub struct querylimits pub struct queryanalysis"><summary><span class="mod-file">validate.blood</span><span class="mod-meta mod-hide-sm">847 LOC</span><span class="mod-meta mod-hide-sm">5 types</span><span class="mod-meta">6 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> ValidationErrorKind</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ValidationError</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ValidationReport</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> QueryLimits</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> QueryAnalysis</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> validate_query(doc: Document) -&gt; ValidationReport</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> validate_query_with_limits(doc: Document, limits: QueryLimits) -&gt; ValidationReport</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> analyze_query(doc: Document) -&gt; QueryAnalysis</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> query_depth(doc: Document) -&gt; <span class="tok-type">u64</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> field_count(doc: Document) -&gt; <span class="tok-type">u64</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> selection_complexity(doc: Document) -&gt; <span class="tok-type">u64</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/graphql-parser/blob/main/validate.blood" rel="noopener">View validate.blood on GitHub</a></p></div></details><details class="module-row" data-search="lexer_tests.blood test suite"><summary><span class="mod-file">lexer_tests.blood</span><span class="mod-meta mod-hide-sm">220 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/graphql-parser/blob/main/lexer_tests.blood" rel="noopener">View lexer_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="query_tests.blood test suite"><summary><span class="mod-file">query_tests.blood</span><span class="mod-meta mod-hide-sm">232 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/graphql-parser/blob/main/query_tests.blood" rel="noopener">View query_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="schema_tests.blood test suite"><summary><span class="mod-file">schema_tests.blood</span><span class="mod-meta mod-hide-sm">154 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/graphql-parser/blob/main/schema_tests.blood" rel="noopener">View schema_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="validate_and_fuzz_tests.blood test suite"><summary><span class="mod-file">validate_and_fuzz_tests.blood</span><span class="mod-meta mod-hide-sm">660 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/graphql-parser/blob/main/validate_and_fuzz_tests.blood" rel="noopener">View validate_and_fuzz_tests.blood on GitHub</a></p></div></details>
+      </div>
+    </section>
+
+      
+
+      <section class="section" id="related">
+        <h2>Related Packages</h2>
+        <p class="section-lead">Category: Parsers &amp; Compilers. Topics: ast, blood, blood-lang, graphql, graphql-parser, wasm32, zero-unsafe.</p>
+        <div class="related-grid"><a class="pkg-card" href="../sqlparser/"><div class="pkg-card-top"><span class="pkg-name">sqlparser</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">Multi-dialect SQL lexer, parser, AST, formatter, and analyzer</p></a><a class="pkg-card" href="../rnix/"><div class="pkg-card-top"><span class="pkg-name">rnix</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Nix expression language lexer, lossless CST/AST parser, formatter, and static linter</p></a><a class="pkg-card" href="../typst-syntax/"><div class="pkg-card-top"><span class="pkg-name">typst-syntax</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Lossless Typst 0.15 CST/AST lexer, parser (Markup, Math, Code modes), flat 24B LCRS arena, LineIndex, and source formatter</p></a><a class="pkg-card" href="../python-ast/"><div class="pkg-card-top"><span class="pkg-name">python-ast</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Python 3.12+ lexer (PEP 701 f-strings, dual-column INDENT/DEDENT), Pratt/recursive-descent parser, flat-arena typed AST &amp; canonical unparser</p></a><a class="pkg-card" href="../glsl-ast/"><div class="pkg-card-top"><span class="pkg-name">glsl-ast</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">OpenGL GLSL 4.50 lexer (zero-alloc), preprocessor (14 directives), flat-arena AST parser (Pratt 15 levels, 113 builtins) and canonical round-trip printer</p></a><a class="pkg-card" href="../nginx-config/"><div class="pkg-card-top"><span class="pkg-name">nginx-config</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Nginx configuration AST parser, semantic validator &amp; formatter: SIMD lexer, ${var} interpolation, server/location/upstream/map inspection &amp; zero-alloc NginxStream</p></a></div>
+        <nav class="pager" aria-label="Adjacent packages"><a href="../tiktoken/"><span class="pager-dir">Previous package</span><span class="pager-name">tiktoken</span></a><a class="next" href="../hcl/"><span class="pager-dir">Next package</span><span class="pager-name">hcl</span></a></nav>
+      </section>
+    </div>
+    
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Blood-Libs</strong>: pure Blood (<span class="mono">caps: []</span>, 0 unsafe, freestanding <span class="mono">wasm32-unknown-unknown</span>) libraries.
+        <br>Updated 2027-01-01. Package license: MIT.
+      </div>
+      <div class="footer-links">
+        <a href="../">Catalog</a>
+        <a href="../benchmarks/" >Benchmarks</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/Blood-Libs" rel="noopener">GitHub Org</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js" defer></script>
+</body>
+</html>

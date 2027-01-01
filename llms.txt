@@ -1,0 +1,28 @@
+# graphql-parser (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) GraphQL Oct 2021 Query & SDL lexer, parser, AST, DoS-proof validator, formatter, and minifier
+
+- Version: v0.1.0
+- Package name: graphql_parser
+- Install: `blood pkg add github:Blood-Libs/graphql-parser@v0.1.0 --name graphql_parser`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Parsers & Compilers
+- Repository: https://github.com/Blood-Libs/graphql-parser
+- Docs: https://blood-libs.github.io/graphql-parser/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.814 ms vs Rust 2.470 ms (3.03x Rust/Blood)
+- WASM32: Blood 1.352 ms vs Rust 3.427 ms
+- Native ELF: Blood 293.8 KiB vs Rust 606.2 KiB (-52%)
+- Peak RSS: Blood 2124 KiB vs Rust 2428 KiB (-13%)
+
+## Modules (7 source files, 6475 LOC, 21 pub fn)
+- `ast.blood` (760 LOC, 0 pub fn, 37 pub types)
+- `format.blood` (1312 LOC, 5 pub fn, 1 pub types)
+- `lexer.blood` (819 LOC, 3 pub fn, 1 pub types)
+- `parser.blood` (1291 LOC, 7 pub fn, 0 pub types)
+- `span.blood` (97 LOC, 0 pub fn, 5 pub types)
+- `token.blood` (83 LOC, 0 pub fn, 2 pub types)
+- `validate.blood` (847 LOC, 6 pub fn, 5 pub types)
